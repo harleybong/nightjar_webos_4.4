@@ -2728,7 +2728,7 @@ impl<'a> App<'a> {
         self.overlay.health.add(&sample);
         let loss_percent = sample.loss_percent.unwrap_or(0.0);
         let queue_ms = sample.queue_ms.unwrap_or(0.0);
-        let submit_avg_ms = summary.as_ref().map(|t| t.submit_avg_ms);
+        let submit_avg_ms = summary.as_ref().and_then(|t| t.submit_avg_ms);
         if !self.overlay.decoder_behind_warned {
             if self.overlay.started.elapsed() >= Duration::from_secs(5)
                 && tv_decoder_behind_tick(
