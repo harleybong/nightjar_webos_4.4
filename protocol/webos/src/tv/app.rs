@@ -1624,6 +1624,11 @@ impl<'a> App<'a> {
             return;
         };
         let Some(address) = self.hosts.address(&uuid) else {
+            // The PC list showed the game, but the engine has no snapshot of this PC
+            // right now (still starting up, or just removed): say so instead of a
+            // tap that silently does nothing. `reconnect` already toasts for the
+            // same case; its toast overwrites this one, so that path is unchanged.
+            self.toast("Could not reach this PC right now. Try again in a moment.".to_owned());
             return;
         };
         // The PC's and the game's own settings over the shared ones, as the desktop starts them.
@@ -3545,11 +3550,27 @@ impl<'a> App<'a> {
         let client = running.client.detached();
         let old_rate = running.automatic_rate.take();
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            drop(old_rate);
-            let result = client.set_bitrate(kbps).map_err(|e| e.to_string());
-            send_event(&tx, Event::Bitrate { session_id, result });
-        });
+        // `bitrate_busy` is only cleared by the `Event::Bitrate` answer. A failed spawn
+        // used to panic here (`std::thread::spawn`); report it as a failed request
+        // instead, so the slider is freed and the user sees why it did not move.
+        let tx_on_error = tx.clone();
+        if std::thread::Builder::new()
+            .name("set-bitrate".into())
+            .spawn(move || {
+                drop(old_rate);
+                let result = client.set_bitrate(kbps).map_err(|e| e.to_string());
+                send_event(&tx, Event::Bitrate { session_id, result });
+            })
+            .is_err()
+        {
+            send_event(
+                &tx_on_error,
+                Event::Bitrate {
+                    session_id,
+                    result: Err("the bitrate request did not start".to_owned()),
+                },
+            );
+        }
     }
 
     /// Presses a saved shortcut's keys on the PC; they are let go of a moment later (`pump`).

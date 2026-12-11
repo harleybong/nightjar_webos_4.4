@@ -139,7 +139,10 @@ impl Bitrate {
         let shared = status.clone();
         let worker = std::thread::spawn(move || {
             let mut publish = |kbps, label| {
-                let mut state = shared.lock().unwrap();
+                // A poisoned lock means the worker died holding it once: keep the last
+                // status instead of panicking the UI thread on the next read, as the
+                // rest of this crate does (`hosts.rs`, `media.rs`, `log.rs`).
+                let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
                 if kbps != state.kbps || label != state.label {
                     logf!("{label}: {kbps} kbps");
                 }
@@ -208,7 +211,7 @@ impl Bitrate {
     }
 
     pub fn status(&self) -> Status {
-        *self.status.lock().unwrap()
+        *self.status.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn stop(&mut self) {

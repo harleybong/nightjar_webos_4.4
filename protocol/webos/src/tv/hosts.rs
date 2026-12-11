@@ -346,7 +346,13 @@ impl Hosts {
         let events = self.events.clone();
         let uuid = uuid.to_owned();
         let client = self.client(&uuid);
-        std::thread::Builder::new()
+        // `sync_model` marks this host `loading` before calling here, and only the
+        // `Event::Native` answer clears it. A spawn failure used to swallow the answer
+        // (`.ok()`), leaving `loading` true forever and blocking every later native
+        // read for this PC until restart, so report the failure instead.
+        let events_on_error = events.clone();
+        let uuid_on_error = uuid.clone();
+        if std::thread::Builder::new()
             .name("native".into())
             .spawn(move || {
                 let result = (|| -> Result<Box<NativeRead>, String> {
@@ -387,7 +393,16 @@ impl Hosts {
                 }
                 send_event(&events, Event::Native { uuid, result });
             })
-            .ok();
+            .is_err()
+        {
+            send_event(
+                &events_on_error,
+                Event::Native {
+                    uuid: uuid_on_error,
+                    result: Err("Could not start the native read.".to_owned()),
+                },
+            );
+        }
     }
 
     /// The engine's view of every PC, for the interface's model.
@@ -571,7 +586,10 @@ fn add_in_background(
 fn start_cover_worker(events: Sender<Event>) -> Sender<CoverJob> {
     let (tx, rx) = std::sync::mpsc::channel::<CoverJob>();
     let root = crate::paths::data_dir().join("covers");
-    let _ = std::thread::Builder::new()
+    // A failed spawn used to be swallowed (`let _ =`), so no cover would ever load
+    // and nothing in the log said why. Say it once, instead of a silent library
+    // without art.
+    if let Err(e) = std::thread::Builder::new()
         .name("covers".into())
         .spawn(move || {
             prune_cover_disk_cache(&root, COVER_DISK_BUDGET);
@@ -669,7 +687,10 @@ fn start_cover_worker(events: Sender<Event>) -> Sender<CoverJob> {
                     return;
                 }
             }
-        });
+        })
+    {
+        logf!("cover worker did not start: {e}");
+    }
     tx
 }
 

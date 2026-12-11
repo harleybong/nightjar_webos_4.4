@@ -381,7 +381,12 @@ pub fn start(
 ) {
     let session_id = request.session_id;
     let connect_guard = connect_gate().begin_stop();
-    std::thread::Builder::new()
+    // A failed spawn used to panic the whole app at stream launch (`.expect`). The
+    // connect thread is the one place a spawn failure has a ready-made answer: report
+    // it as a failed start, exactly like a refused launch, so the UI shows the error
+    // and the user can try again instead of the TV app dying.
+    let events_on_error = events.clone();
+    if std::thread::Builder::new()
         .name("connect".into())
         .spawn(move || {
             let _connect_guard = connect_guard;
@@ -420,7 +425,17 @@ pub fn start(
                 }
             }
         })
-        .expect("connect thread");
+        .is_err()
+    {
+        send_event(
+            &events_on_error,
+            Event::StreamFailed {
+                session_id,
+                message: "The stream could not start: the connection thread did not start."
+                    .to_owned(),
+            },
+        );
+    }
 }
 
 fn connect(
