@@ -2001,3 +2001,4 @@
 ["Delays the TV’s sound by up to 500 ms. Raise it if you hear a sound before you see it, then start a new stream.", "Atrasa o som da TV em até 500 ms. Aumente o valor se ouvir o som antes de ver a imagem e inicie uma nova transmissão."]
 ["This resolution requires HEVC.", "Essa resolução requer HEVC."]
 ["HEVC is unavailable on this TV.", "HEVC está indisponível nesta TV."]
+["The TV’s decoder is falling behind. Lower the frame rate or resolution for smoother streaming.", "O decodificador da TV está ficando para trás. Reduza a taxa de quadros ou a resolução para uma transmissão mais fluida."]

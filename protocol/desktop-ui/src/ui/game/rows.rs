@@ -190,7 +190,7 @@ impl Launcher {
                     },
                 });
             }
-        if !self.tv && offers_neural(host) {
+        if offers_neural(host) {
             rows.push(self.neural_row(host, game.app_id));
         }
         // Hidden or not: the other PCs' copies are named either way.

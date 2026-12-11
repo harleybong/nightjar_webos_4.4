@@ -32,6 +32,7 @@ pub struct Gfx {
     max_texture_side: usize,
     pub egui: egui::Context,
     start: Instant,
+    last_swap_interval: c_int,
     #[cfg(test)]
     last_frame: Option<image::RgbaImage>,
     #[cfg(test)]
@@ -96,6 +97,7 @@ impl Gfx {
                 max_texture_side,
                 egui,
                 start: Instant::now(),
+                last_swap_interval: 1,
                 #[cfg(test)]
                 last_frame: None,
                 #[cfg(test)]
@@ -205,9 +207,13 @@ impl Gfx {
         }
         // Disable 60 Hz UI VSync while streaming (transparent overlay plane) so HUD/toast
         // repaints never block the main/input thread for up to 16.7 ms on 120 Hz OLED TVs.
+        let swap_interval: c_int = if transparent { 0 } else { 1 };
         // SAFETY: the window owns the current context.
         unsafe {
-            (sdl.gl_set_swap_interval)(if transparent { 0 } else { 1 });
+            if swap_interval != self.last_swap_interval {
+                (sdl.gl_set_swap_interval)(swap_interval);
+                self.last_swap_interval = swap_interval;
+            }
             (sdl.gl_swap_window)(self.window);
         }
         // A focused text field reports where its text goes (egui's IME output).

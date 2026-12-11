@@ -48,6 +48,8 @@ pub struct Summary {
     pub arrive: (f32, f32),
     /// Nightjar's queue and the hand-off to NDL together: average and most.
     pub handoff: (f32, f32),
+    /// The hand-off itself (`NDL_DirectVideoPlay`): average, for the decoder warning.
+    pub submit_avg_ms: Option<f32>,
     /// The frames' size: average and most.
     pub kb: (f32, f32),
 }
@@ -74,6 +76,7 @@ impl Timing {
                 ms(self.queue_us + self.submit_us) / n,
                 ms(self.queue_max_us.max(self.submit_max_us)),
             ),
+            submit_avg_ms: Some(ms(self.submit_us) / n),
             kb: (
                 self.bytes as f32 / 1024.0 / n,
                 self.bytes_max as f32 / 1024.0,
