@@ -37,7 +37,7 @@ jobs:
           cargo test --locked -p nightjar-webos
           cargo test --locked -p nightjar-policy bitrate
       - name: Build and package webOS 4
-        run: protocol/build-webos.sh
+        run: bash protocol/build-webos.sh
       - uses: actions/upload-artifact@v4
         with:
           name: nightjar-webos-arm
