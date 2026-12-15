@@ -81,15 +81,26 @@ sdl="$build/${sdl_path#./}"
 opus="$build/opus/libopus.so.0"
 
 # The shipped SDL and Opus builds carry debug sections and symbol tables the TV never
-# reads (about 1.7 MB installed). Strip them with the same zig toolchain that built
-# Opus, resolving symlinks so the packaged names stay exactly as they were.
+# reads (about 1.7 MB installed). Strip them with the SDK's own strip: zig objcopy
+# cannot strip ELF yet and the host strip has no ARM target. Symlinks are resolved so
+# the packaged names stay exactly as they were. Best effort: a strip failure keeps
+# the original library instead of failing the build over size.
+sdk_strip="$build/arm-webos-linux-gnueabi_sdk-buildroot/bin/arm-webos-linux-gnueabi-strip"
+if [[ ! -x "$sdk_strip" ]]; then
+    tar --no-same-owner -xzf "$build/ndk-a38c582.tar.gz" -C "$build" \
+        "arm-webos-linux-gnueabi_sdk-buildroot/bin/arm-webos-linux-gnueabi-strip" || true
+fi
 strip_lib() {
     local real tmp
     real="$(readlink -f "$1")"
     tmp="$real.stripped"
-    zig objcopy --strip-all "$real" "$tmp"
-    chmod 755 "$tmp"
-    mv "$tmp" "$real"
+    if [[ -x "$sdk_strip" ]] && "$sdk_strip" --strip-all -o "$tmp" "$real"; then
+        chmod 755 "$tmp"
+        mv "$tmp" "$real"
+    else
+        echo "warning: could not strip $real, packaging it as is" >&2
+        rm -f "$tmp"
+    fi
 }
 strip_lib "$sdl"
 strip_lib "$opus"
