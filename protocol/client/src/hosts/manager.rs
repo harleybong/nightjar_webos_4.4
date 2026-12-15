@@ -62,6 +62,9 @@ pub type HostUpdateListener = Arc<dyn Fn(&HostSnapshot) + Send + Sync>;
 pub(super) struct ManagedTuple {
     pub(super) snapshot: HostSnapshot,
     pub(super) poll_state: PollTupleState,
+    /// Set when polling resumes after a pause: the next background pass runs at once,
+    /// whatever the cadence gate would say, so the host list is never stale after a stream.
+    pub(super) force_next_poll: bool,
     pub(super) last_internet_read_ms: Option<u64>,
     pub(super) next_stun_retry_ms: u64,
     pub(super) stun_backoff_ms: u64,
@@ -72,6 +75,25 @@ pub(super) struct ManagedTuple {
     pub(super) removal_tombstone: bool,
 }
 
+/// Background serverinfo cadence for a stably online host and for an offline one. The
+/// default keeps the historical fixed period for every state; a front end on weak hardware
+/// (the webOS TV) can stretch both, since each poll is a fresh TLS handshake. Unknown or
+/// still-failing hosts always keep the base period so state settles quickly.
+#[derive(Clone, Copy)]
+struct PollCadence {
+    online_ms: u64,
+    offline_ms: u64,
+}
+
+impl Default for PollCadence {
+    fn default() -> Self {
+        Self {
+            online_ms: SERVERINFO_POLL_PERIOD_MS,
+            offline_ms: SERVERINFO_POLL_PERIOD_MS,
+        }
+    }
+}
+
 pub(super) struct Inner {
     epoch: Instant,
     pub(super) store: HostStore,
@@ -80,6 +102,10 @@ pub(super) struct Inner {
     pub(super) tuples: Mutex<HashMap<String, Arc<Mutex<ManagedTuple>>>>,
     pub(super) removal_lock: Mutex<()>,
     pub(super) polling_active: AtomicBool,
+    /// Background polls parked while a stream runs (webOS): threads stay alive, no
+    /// serverinfo request is made, and resuming forces one immediate pass per host.
+    pub(super) polling_paused: AtomicBool,
+    poll_cadence: Mutex<PollCadence>,
     pub(super) vpn_active: AtomicBool,
     pub(super) active_polls: Mutex<usize>,
     pub(super) active_polls_cv: Condvar,
@@ -147,6 +173,8 @@ impl HostManager {
                 tuples: Mutex::new(HashMap::new()),
                 removal_lock: Mutex::new(()),
                 polling_active: AtomicBool::new(false),
+                polling_paused: AtomicBool::new(false),
+                poll_cadence: Mutex::new(PollCadence::default()),
                 vpn_active: AtomicBool::new(false),
                 active_polls: Mutex::new(0),
                 active_polls_cv: Condvar::new(),
@@ -365,6 +393,7 @@ impl HostManager {
             let arc = Arc::new(Mutex::new(ManagedTuple {
                 snapshot: snap.clone(),
                 poll_state: PollTupleState::default(),
+                force_next_poll: false,
                 last_internet_read_ms: None,
                 next_stun_retry_ms: 0,
                 stun_backoff_ms: 0,
@@ -481,6 +510,94 @@ impl HostManager {
         }
     }
 
+    /// Stretches the background cadence for stably online and offline hosts. Values below
+    /// the base period are clamped to it: the due gate in `poll_host_inner` would skip
+    /// faster passes anyway. Unknown or still-failing hosts keep the base period.
+    pub fn set_poll_cadence(&self, online_ms: u64, offline_ms: u64) {
+        let mut cadence = self.inner.poll_cadence.lock().unwrap_or_else(|e| e.into_inner());
+        cadence.online_ms = online_ms.max(SERVERINFO_POLL_PERIOD_MS);
+        cadence.offline_ms = offline_ms.max(SERVERINFO_POLL_PERIOD_MS);
+    }
+
+    /// Parks or resumes the background serverinfo polls without stopping their threads.
+    ///
+    /// Pausing cancels any poll already in flight, so no handshake competes with a stream
+    /// that just started. Resuming wakes every poll thread and forces one immediate pass
+    /// per host, so the list is fresh again the moment the stream ends. Ad-hoc polls
+    /// ([`Self::poll_host`], pairing, quitting) are not affected either way.
+    pub fn set_polling_paused(&self, paused: bool) {
+        if self.inner.polling_paused.swap(paused, Ordering::AcqRel) == paused {
+            return;
+        }
+        let arcs: Vec<_> = self
+            .inner
+            .tuples
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        if paused {
+            let mut cancels = Vec::new();
+            for arc in arcs {
+                let mut t = arc.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(c) = t.active_cancel.take() {
+                    cancels.push(c);
+                }
+            }
+            for c in cancels {
+                c.cancel();
+            }
+        } else {
+            for arc in arcs {
+                let stop_signal = {
+                    let mut t = arc.lock().unwrap_or_else(|e| e.into_inner());
+                    t.force_next_poll = true;
+                    Arc::clone(&t.stop_signal)
+                };
+                // Take the stop lock before notifying: the poll thread checks the paused
+                // flag under that lock, so the wakeup cannot slip between its check and
+                // its wait.
+                let (lock, cvar) = &*stop_signal;
+                let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                cvar.notify_all();
+            }
+        }
+    }
+
+    /// How long `uuid`'s poll thread sleeps before its next pass, by reachability state.
+    fn next_poll_interval_ms(&self, uuid: &str) -> u64 {
+        let cadence = *self.inner.poll_cadence.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self
+            .inner
+            .tuples
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(uuid)
+            .map(|arc| {
+                let t = arc.lock().unwrap_or_else(|e| e.into_inner());
+                (t.poll_state.state, t.poll_state.offline_count)
+            });
+        match state {
+            Some((HostReachState::Online, 0)) => cadence.online_ms,
+            Some((HostReachState::Offline, _)) => cadence.offline_ms,
+            _ => SERVERINFO_POLL_PERIOD_MS,
+        }
+    }
+
+    /// Takes `uuid`'s forced-pass flag, set when polling resumed after a pause.
+    fn take_force_next_poll(&self, uuid: &str) -> bool {
+        self.inner
+            .tuples
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(uuid)
+            .is_some_and(|arc| {
+                let mut t = arc.lock().unwrap_or_else(|e| e.into_inner());
+                std::mem::take(&mut t.force_next_poll)
+            })
+    }
+
     fn maybe_start_tuple_thread(&self, tuple_arc: &Arc<Mutex<ManagedTuple>>) {
         if !self.inner.polling_active.load(Ordering::Acquire)
             || self.inner.shutdown_cancel.is_cancelled()
@@ -506,7 +623,28 @@ impl HostManager {
                         break;
                     };
                     let mgr = HostManager { inner };
-                    let _ = mgr.poll_host_inner(&uuid, false, Some(&stop_signal));
+                    // Parked while polling is paused (a stream is running): no serverinfo
+                    // request is made, and resuming or stopping wakes the thread at once.
+                    // The flag is checked under the stop lock, matching the notify side.
+                    {
+                        let (lock, cvar) = &*stop_signal;
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while mgr.inner.polling_paused.load(Ordering::Acquire)
+                            && !*guard
+                            && mgr.inner.polling_active.load(Ordering::Acquire)
+                        {
+                            guard = cvar
+                                .wait_timeout(guard, Duration::from_secs(30))
+                                .unwrap_or_else(|e| e.into_inner())
+                                .0;
+                        }
+                        if *guard || !mgr.inner.polling_active.load(Ordering::Acquire) {
+                            break;
+                        }
+                    }
+                    let force = mgr.take_force_next_poll(&uuid);
+                    let _ = mgr.poll_host_inner(&uuid, force, Some(&stop_signal));
+                    let interval_ms = mgr.next_poll_interval_ms(&uuid);
                     let active = mgr.inner.polling_active.load(Ordering::Acquire);
                     drop(mgr);
                     let (lock, cvar) = &*stop_signal;
@@ -515,7 +653,7 @@ impl HostManager {
                         break;
                     }
                     let (guard, _) = cvar
-                        .wait_timeout(guard, Duration::from_millis(SERVERINFO_POLL_PERIOD_MS))
+                        .wait_timeout(guard, Duration::from_millis(interval_ms))
                         .unwrap_or_else(|e| e.into_inner());
                     let still_active = weak
                         .upgrade()

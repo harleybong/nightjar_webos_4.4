@@ -74,6 +74,10 @@ impl Hosts {
         manager.set_listener(Some(Arc::new(move |_snapshot: &HostSnapshot| {
             send_event(&tx, Event::HostsChanged);
         })));
+        // Each poll is a fresh TLS handshake with an RSA signature on a weak TV CPU:
+        // 5 s for a stably online PC, 12 s for an offline one, instead of 1.5 s for both.
+        // Unknown or still-failing PCs keep the base period until their state settles.
+        manager.set_poll_cadence(5_000, 12_000);
         manager.start_polling();
         let covers = start_cover_worker(events.clone());
         let mut hosts = Self {
@@ -489,6 +493,13 @@ impl Hosts {
     pub fn shutdown(&self) {
         self.manager.shutdown();
     }
+
+    /// Parks the background serverinfo polls while a stream runs (the control session
+    /// already knows if the PC drops), and resumes them with one immediate pass per PC
+    /// when it ends. Ad-hoc reads (refresh, quit, pairing) keep working either way.
+    pub fn set_polling_paused(&self, paused: bool) {
+        self.manager.set_polling_paused(paused);
+    }
 }
 
 /// The same PC can run two hosts on distinct ports. Only skip a sighting when an advertised
@@ -658,8 +669,8 @@ fn start_cover_worker(events: Sender<Event>) -> Sender<CoverJob> {
                     CoverOutcome::Ready(cover) => {
                         let size = [cover.width() as usize, cover.height() as usize];
                         let image = egui::ColorImage::from_rgba_unmultiplied(size, cover.as_raw());
-                        // Both the ambient backdrop and the 97-tap Gaussian hero wash are baked here
-                        // off the ARM UI thread.
+                        // Both the ambient backdrop and the hero wash are baked here
+                        // off the ARM UI thread, on downsampled grids (see `ambient`).
                         let ambient = nightjar_desktop_ui::ambient::bake(&image);
                         let prepared =
                             nightjar_desktop_ui::ambient::PreparedCover::from_cover(&image);

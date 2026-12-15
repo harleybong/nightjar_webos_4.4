@@ -73,11 +73,26 @@ cmake -S "$build/opus-1.5.2" -B "$build/opus" -DCMAKE_BUILD_TYPE=Release \
     -DOPUS_DISABLE_INTRINSICS=ON -DOPUS_BUILD_PROGRAMS=OFF -DOPUS_BUILD_TESTING=OFF
 cmake --build "$build/opus" --parallel "${CARGO_BUILD_JOBS:-4}"
 
+# Only webos-view ships in the IPK; the probe/stream bins are development tools.
 cargo build --locked --manifest-path "$here/Cargo.toml" -p nightjar-webos --release --target "$target" \
-    --config 'profile.release.strip="symbols"'
+    --bin webos-view
 binary="${CARGO_TARGET_DIR:-$here/target}/$target/release/webos-view"
 sdl="$build/${sdl_path#./}"
 opus="$build/opus/libopus.so.0"
+
+# The shipped SDL and Opus builds carry debug sections and symbol tables the TV never
+# reads (about 1.7 MB installed). Strip them with the same zig toolchain that built
+# Opus, resolving symlinks so the packaged names stay exactly as they were.
+strip_lib() {
+    local real tmp
+    real="$(readlink -f "$1")"
+    tmp="$real.stripped"
+    zig objcopy --strip-all "$real" "$tmp"
+    chmod 755 "$tmp"
+    mv "$tmp" "$real"
+}
+strip_lib "$sdl"
+strip_lib "$opus"
 
 for elf in "$binary" "$sdl" "$opus" "$smp"; do
     if ! readelf -h "$elf" | grep 'Machine:.*ARM' >/dev/null; then
