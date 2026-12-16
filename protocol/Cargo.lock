@@ -1571,6 +1571,7 @@ name = "nightjar-desktop-config"
 version = "0.1.0"
 dependencies = [
  "directories",
+ "flate2",
  "nightjar-policy",
  "rubylight-native-api",
  "rubylight-protocol",
