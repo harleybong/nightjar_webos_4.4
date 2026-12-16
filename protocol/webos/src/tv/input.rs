@@ -116,6 +116,19 @@ pub fn virtual_key_for(key: &Key) -> Option<u16> {
     virtual_key(key.scancode).or_else(|| virtual_key(keycode_position(key)))
 }
 
+/// A key the TV's on-screen keyboard also sends as text (letters, digits, space, signs) when
+/// pressed on a USB keyboard without Ctrl, Alt or the Windows key: while that keyboard is up
+/// during a stream its text reaches the PC, so the key itself would type it twice.
+pub fn types_text(key: &Key) -> bool {
+    if key.modifiers & (crate::sdl::KMOD_CTRL | crate::sdl::KMOD_ALT | crate::sdl::KMOD_GUI) != 0 {
+        return false;
+    }
+    matches!(
+        virtual_key_for(key),
+        Some(0x20 | 0x30..=0x39 | 0x41..=0x5A | 0xBA..=0xC0 | 0xDB..=0xDE)
+    )
+}
+
 pub fn nav_for_button(button: u8, swap_face_buttons: bool) -> Option<Nav> {
     let (ok, back) = if swap_face_buttons {
         (pad::B, pad::A)
@@ -276,6 +289,18 @@ mod tests {
         assert_eq!(nav_for_button(pad::B, true), Some(Nav::Ok));
         assert_eq!(nav_for_button(pad::BACK, true), Some(Nav::Back));
         assert_eq!(nav_for_button(pad::Y, true), Some(Nav::Menu));
+    }
+
+    #[test]
+    fn types_text_covers_printable_keys_without_shortcut_modifiers() {
+        let key = |scancode, modifiers| Key { scancode, keycode: 0, modifiers, repeat: false };
+        assert!(types_text(&key(4, 0)));
+        assert!(types_text(&key(30, crate::sdl::KMOD_SHIFT)));
+        assert!(types_text(&key(44, 0)));
+        assert!(types_text(&key(45, 0)));
+        assert!(!types_text(&key(40, 0)));
+        assert!(!types_text(&key(42, 0)));
+        assert!(!types_text(&key(6, crate::sdl::KMOD_CTRL)));
     }
 
     #[test]

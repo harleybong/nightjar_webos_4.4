@@ -23,6 +23,13 @@ rubylight-protocol = { path = "../core" }
 directories = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Language tables ship gzip-compressed (build.rs) and decompress on first use: the
+# 14 tables are 3.08 MB raw, 0.96 MB compressed. flate2/miniz_oxide is already in
+# the tree through the image crate's PNG codec, so this adds no new crate.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[build-dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [lints]
 workspace = true

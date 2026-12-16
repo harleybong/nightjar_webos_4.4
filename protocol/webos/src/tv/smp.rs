@@ -5,6 +5,7 @@ use std::ptr::NonNull;
 use std::sync::OnceLock;
 
 use crate::logf;
+use nightjar_desktop_config::strings::tr;
 
 unsafe extern "C" {
     fn nightjar_smp_load(path: *const c_char) -> *const c_char;
@@ -78,12 +79,12 @@ unsafe impl Send for Video {}
 impl Video {
     pub fn open(codec: Codec, width: i32, height: i32, fps: i32) -> Result<Self, String> {
         if !supports(codec) {
-            return Err("O Starfish da TV não oferece esse codec. Experimente H.264 em 1080p.".to_owned());
+            return Err(tr("The TV's Starfish does not offer this codec. Try H.264 at 1080p.").to_owned());
         }
         // SAFETY: a checked module stays loaded for the life of the process.
         NonNull::new(unsafe { nightjar_smp_open(codec, width, height, fps) })
             .map(Self)
-            .ok_or_else(|| "A TV recusou o modo de vídeo solicitado ao Starfish. Experimente 1080p.".to_owned())
+            .ok_or_else(|| tr("The TV refused the video mode asked of Starfish. Try 1080p.").to_owned())
     }
 
     pub fn take_latency(&self) -> u32 {

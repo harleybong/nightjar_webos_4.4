@@ -12,6 +12,7 @@ use nightjar_core::session::{
 use nightjar_core::video::{Frame, FrameType};
 
 use crate::logf;
+use nightjar_desktop_config::strings::tr;
 use crate::sdl::load_library as load_sdl;
 
 fn symbol<T: Copy>(lib: &Library, name: &str) -> Result<T, String> {
@@ -254,13 +255,13 @@ pub fn audio_renderer(counters: Arc<MediaShared>, delay_ms: u32) -> Box<dyn Audi
 /// a UHD Starfish pipeline with explicit stream dimensions, just like HEVC.
 pub fn video_path(format: u32, width: i32, height: i32) -> Result<Option<crate::smp::Codec>, &'static str> {
     if width <= 0 || height <= 0 || width > 3840 || height > 2160 {
-        return Err("A resolução solicitada ultrapassa os limites do decodificador da TV.");
+        return Err(tr("The requested resolution goes past the TV decoder's limits."));
     }
     match format {
         VIDEO_FORMAT_H264 if width <= 1920 && height <= 1080 => Ok(None),
         VIDEO_FORMAT_H264 => Ok(Some(crate::smp::Codec::Avc)),
         VIDEO_FORMAT_H265 | VIDEO_FORMAT_H265_MAIN10 => Ok(Some(crate::smp::Codec::Hevc)),
-        _ => Err("O decodificador da TV não oferece o formato de vídeo recebido."),
+        _ => Err(tr("The TV decoder does not offer the video format it received.")),
     }
 }
 
@@ -313,7 +314,7 @@ impl VideoDecoder for TvVideo {
                     >= std::time::Duration::from_secs(4)
                 {
                     self.failed = true;
-                    self.counters.fail("O Starfish da TV não conseguiu receber o vídeo. Tente 1080p ou outra taxa de quadros.".into());
+                    self.counters.fail(tr("The TV's Starfish could not receive the video. Try 1080p or another frame rate.").into());
                 }
                 let latency = video.take_latency();
                 if latency != 0 {

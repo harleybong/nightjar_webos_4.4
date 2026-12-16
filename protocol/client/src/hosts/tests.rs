@@ -49,6 +49,20 @@ pub(super) fn reply_http_xml(sock: &mut std::net::TcpStream, body: &str) {
 }
 
 #[test]
+fn unique_id_matches_plain_and_sibling_keys() {
+    use super::poll::unique_id_matches;
+    // Plain key: exact server uniqueid only.
+    assert!(unique_id_matches("pc-1", "pc-1", 47989));
+    assert!(!unique_id_matches("pc-1", "pc-2", 47989));
+    // Sibling key (second host on the same PC, same uniqueid, other port):
+    // the answering port is the identity.
+    assert!(unique_id_matches("pc-1#48989", "pc-1", 48989));
+    assert!(!unique_id_matches("pc-1#48989", "pc-1", 47989));
+    // And it keeps working if the sibling's uniqueid later diverges.
+    assert!(unique_id_matches("pc-1#48989", "pc-9", 48989));
+}
+
+#[test]
 fn host_store_upsert_detects_changes_preserves_extra_and_does_not_resurrect_deleted() {
     let dir = temp_dir("store");
     let store = HostStore::open(&dir);

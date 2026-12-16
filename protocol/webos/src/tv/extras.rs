@@ -9,6 +9,7 @@ use nightjar_core::http::native_api::audio::{
     Audio, AudioWrite, HEADPHONE_SURROUND, NIGHT_MODE, reason,
 };
 use nightjar_core::http::native_api::radeon::{Change, ControlState, Value};
+use nightjar_desktop_config::strings::{tr, trf};
 use nightjar_policy::quick_suspend as policy;
 use rubylight_protocol::quick_suspend::{
     ClientRequest, HostState as SuspendReport, Op as SuspendOp, State as Suspend,
@@ -113,11 +114,11 @@ impl InstantReplay {
     pub fn clip(&self, clip: &ClipResult) -> String {
         match clip.outcome {
             Outcome::Saved if clip.duration_secs > 0 => {
-                format!("Clip saved on the PC ({} s).", clip.duration_secs)
+                trf("Clip saved on the PC ({} s).", &[&clip.duration_secs])
             }
-            Outcome::Saved => "Clip saved on the PC.".to_owned(),
-            Outcome::Refused => "The PC didn’t save the clip.".to_owned(),
-            Outcome::Failed => "Saving the clip failed on the PC.".to_owned(),
+            Outcome::Saved => tr("Clip saved on the PC.").to_owned(),
+            Outcome::Refused => tr("The PC didn’t save the clip.").to_owned(),
+            Outcome::Failed => tr("Saving the clip failed on the PC.").to_owned(),
         }
     }
 }
@@ -156,9 +157,9 @@ pub struct Switch {
 
 pub fn audio_label(id: &str) -> &'static str {
     if id == NIGHT_MODE {
-        "Night mode"
+        tr("Night mode")
     } else {
-        "Headphone surround"
+        tr("Headphone surround")
     }
 }
 
@@ -230,7 +231,7 @@ impl HostAudio {
                     enabled: setting.state == ControlState::Configurable && !self.busy,
                     note: match setting.reason.as_deref() {
                         None => None,
-                        Some(reason::NEXT_STREAM) => Some("Applies next stream".to_owned()),
+                        Some(reason::NEXT_STREAM) => Some(tr("Applies next stream").to_owned()),
                         Some(_) => setting.message.clone(),
                     },
                 })
@@ -241,7 +242,7 @@ impl HostAudio {
     /// The line the menu shows when the PC offers switches but their state couldn't be read.
     pub fn problem(&self) -> Option<&'static str> {
         self.unread
-            .then_some("The PC’s audio settings could not be read")
+            .then_some(tr("The PC’s audio settings could not be read"))
     }
 
     pub fn shown(&self) -> bool {
@@ -270,7 +271,7 @@ impl HostAudio {
             }
             AudioAnswer::Changed(Ok(audio)) => self.audio = Some(audio),
             AudioAnswer::Changed(Err(error)) => {
-                return Err(format!("Could not change the PC’s audio: {error}"));
+                return Err(trf("Could not change the PC’s audio: {}", &[&error]));
             }
         }
         Ok(())

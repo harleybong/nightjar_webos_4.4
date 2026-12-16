@@ -10,7 +10,8 @@
 //!
 //! A test reads the UI sources, collects the literals inside these three calls and requires an
 //! entry for each in every table; another one finds UI calls that still take a bare literal.
-//! Tables are embedded as raw UTF-8 data (`include_str!`) and parsed once on demand per language;
+//! Tables are embedded gzip-compressed (build.rs compresses the JSONL into `OUT_DIR`,
+//! 3.08 MB raw to 0.96 MB) and decompressed and parsed once on demand per language;
 //! lookups do not allocate except `trf`, which is for text that is formatted anyway.
 
 use std::collections::HashMap;
@@ -40,24 +41,24 @@ pub enum Lang {
     ZhHant,
 }
 
-/// Each language: the system language code it answers to, its own name, and its embedded JSONL
-/// table (`["english", "translated"]` per line).
-const LANGS: [(Lang, &str, &str, &str); 15] = [
-    (Lang::En, "en", "English", ""),
-    (Lang::De, "de", "Deutsch", include_str!("strings/de.jsonl")),
-    (Lang::Es, "es", "Español", include_str!("strings/es.jsonl")),
-    (Lang::Fr, "fr", "Français", include_str!("strings/fr.jsonl")),
-    (Lang::It, "it", "Italiano", include_str!("strings/it.jsonl")),
-    (Lang::Ja, "ja", "日本語", include_str!("strings/ja.jsonl")),
-    (Lang::Ko, "ko", "한국어", include_str!("strings/ko.jsonl")),
-    (Lang::Pl, "pl", "Polski", include_str!("strings/pl.jsonl")),
-    (Lang::PtBr, "pt", "Português (Brasil)", include_str!("strings/pt_br.jsonl")),
-    (Lang::Ru, "ru", "Русский", include_str!("strings/ru.jsonl")),
-    (Lang::Tr, "tr", "Türkçe", include_str!("strings/tr.jsonl")),
-    (Lang::Uk, "uk", "Українська", include_str!("strings/uk.jsonl")),
-    (Lang::Vi, "vi", "Tiếng Việt", include_str!("strings/vi.jsonl")),
-    (Lang::ZhHans, "zh-hans", "简体中文", include_str!("strings/zh_hans.jsonl")),
-    (Lang::ZhHant, "zh-hant", "繁體中文", include_str!("strings/zh_hant.jsonl")),
+/// Each language: the system language code it answers to, its own name, and its embedded
+/// gzip-compressed JSONL table (`["english", "translated"]` per line).
+const LANGS: [(Lang, &str, &str, &[u8]); 15] = [
+    (Lang::En, "en", "English", b""),
+    (Lang::De, "de", "Deutsch", include_bytes!(concat!(env!("OUT_DIR"), "/strings/de.jsonl.gz"))),
+    (Lang::Es, "es", "Español", include_bytes!(concat!(env!("OUT_DIR"), "/strings/es.jsonl.gz"))),
+    (Lang::Fr, "fr", "Français", include_bytes!(concat!(env!("OUT_DIR"), "/strings/fr.jsonl.gz"))),
+    (Lang::It, "it", "Italiano", include_bytes!(concat!(env!("OUT_DIR"), "/strings/it.jsonl.gz"))),
+    (Lang::Ja, "ja", "日本語", include_bytes!(concat!(env!("OUT_DIR"), "/strings/ja.jsonl.gz"))),
+    (Lang::Ko, "ko", "한국어", include_bytes!(concat!(env!("OUT_DIR"), "/strings/ko.jsonl.gz"))),
+    (Lang::Pl, "pl", "Polski", include_bytes!(concat!(env!("OUT_DIR"), "/strings/pl.jsonl.gz"))),
+    (Lang::PtBr, "pt", "Português (Brasil)", include_bytes!(concat!(env!("OUT_DIR"), "/strings/pt_br.jsonl.gz"))),
+    (Lang::Ru, "ru", "Русский", include_bytes!(concat!(env!("OUT_DIR"), "/strings/ru.jsonl.gz"))),
+    (Lang::Tr, "tr", "Türkçe", include_bytes!(concat!(env!("OUT_DIR"), "/strings/tr.jsonl.gz"))),
+    (Lang::Uk, "uk", "Українська", include_bytes!(concat!(env!("OUT_DIR"), "/strings/uk.jsonl.gz"))),
+    (Lang::Vi, "vi", "Tiếng Việt", include_bytes!(concat!(env!("OUT_DIR"), "/strings/vi.jsonl.gz"))),
+    (Lang::ZhHans, "zh-hans", "简体中文", include_bytes!(concat!(env!("OUT_DIR"), "/strings/zh_hans.jsonl.gz"))),
+    (Lang::ZhHant, "zh-hant", "繁體中文", include_bytes!(concat!(env!("OUT_DIR"), "/strings/zh_hant.jsonl.gz"))),
 ];
 
 fn parse_table(raw: &str) -> Vec<(String, String)> {
@@ -76,7 +77,20 @@ fn parse_table(raw: &str) -> Vec<(String, String)> {
 
 fn entries_slice(lang: Lang) -> &'static [(String, String)] {
     static ENTRIES: [OnceLock<Vec<(String, String)>>; LANGS.len()] = [const { OnceLock::new() }; LANGS.len()];
-    ENTRIES[lang.index()].get_or_init(|| parse_table(LANGS[lang.index()].3)).as_slice()
+    ENTRIES[lang.index()]
+        .get_or_init(|| {
+            use std::io::Read;
+            let compressed = LANGS[lang.index()].3;
+            if compressed.is_empty() {
+                return Vec::new();
+            }
+            let mut raw = String::new();
+            flate2::read::GzDecoder::new(compressed)
+                .read_to_string(&mut raw)
+                .expect("embedded language table decompresses");
+            parse_table(&raw)
+        })
+        .as_slice()
 }
 
 impl Lang {

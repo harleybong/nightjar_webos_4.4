@@ -18,6 +18,7 @@ use nightjar_desktop_config::gamepad_types::{
     clickpad, host_buttons, quit_mask,
 };
 use nightjar_desktop_config::pads_view::{PadBrand, PadEntry, PadsView};
+use nightjar_desktop_config::strings::{tr, trf};
 use nightjar_policy::controllers::Controllers;
 use nightjar_policy::rumble::{self, RumbleFeel};
 
@@ -1004,13 +1005,14 @@ impl Pads {
         let (left, right, start) =
             PadBrand::mouse_toast_labels(self.pads.values().map(Pad::brand), self.settings.swap);
         match (active, self.mouse_emulation) {
-            (true, true) => format!(
-                "Controller mouse enabled. {left}/{right} click; D-pad scrolls. Hold {start} to return to gamepad."
+            (true, true) => trf(
+                "Controller mouse enabled. {0}/{1} click; D-pad scrolls. Hold {2} to return to gamepad.",
+                &[&left, &right, &start],
             ),
             (true, false) => {
-                format!("Controller mouse enabled. {left}/{right} click; D-pad scrolls.")
+                trf("Controller mouse enabled. {0}/{1} click; D-pad scrolls.", &[&left, &right])
             }
-            (false, _) => "Controller mouse disabled.".to_owned(),
+            (false, _) => tr("Controller mouse disabled.").to_owned(),
         }
     }
 

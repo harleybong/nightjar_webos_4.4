@@ -16,6 +16,7 @@ use nightjar_core::sdp::*;
 use nightjar_core::session::{
     HostInfo, Interrupt, Listener, Location, Session, SessionConfig, SilentAudio, Stage,
 };
+use nightjar_desktop_config::strings::{tr, trf};
 use nightjar_policy::http::{App, AppControl, AppRole, Feature, ServerInfo};
 
 use crate::app::{Event, send_event};
@@ -317,12 +318,12 @@ impl Listener for EventListener {
 
 fn stage_words(stage: Stage) -> String {
     match stage {
-        Stage::RtspHandshake => "Negociando a transmissão…",
-        Stage::ControlStreamInit | Stage::ControlStreamStart => "Conectando ao PC…",
-        Stage::VideoStreamInit | Stage::VideoStreamStart => "Iniciando o vídeo…",
-        Stage::AudioStreamInit | Stage::AudioStreamStart => "Iniciando o áudio…",
-        Stage::InputStreamInit | Stage::InputStreamStart => "Iniciando os controles…",
-        _ => "Connecting…",
+        Stage::RtspHandshake => tr("Negotiating the stream…"),
+        Stage::ControlStreamInit | Stage::ControlStreamStart => tr("Connecting to the PC…"),
+        Stage::VideoStreamInit | Stage::VideoStreamStart => tr("Starting the video…"),
+        Stage::AudioStreamInit | Stage::AudioStreamStart => tr("Starting the audio…"),
+        Stage::InputStreamInit | Stage::InputStreamStart => tr("Starting the controllers…"),
+        _ => tr("Connecting…"),
     }
     .to_owned()
 }
@@ -330,13 +331,13 @@ fn stage_words(stage: Stage) -> String {
 pub fn termination_text(code: i32) -> String {
     use nightjar_core::session::error::*;
     match code {
-        GRACEFUL => "The stream ended.".into(),
-        HOST_GONE => "The PC went away: it shut down, or its host stopped.".into(),
-        NO_VIDEO_TRAFFIC => "No video arrived from the PC. Check that the PC's firewall lets the stream's UDP ports (47998–48010) through.".into(),
-        NO_VIDEO_FRAME => "Video arrived, but no complete picture. Try a lower bitrate or H.264.".into(),
-        UNEXPECTED_EARLY => "The stream ended right after it started. The PC may not be able to encode this size or codec.".into(),
-        PROTECTED_CONTENT => "The PC is showing protected content that cannot be streamed.".into(),
-        other => format!("The connection to the PC was lost ({other})."),
+        GRACEFUL => tr("The stream ended.").into(),
+        HOST_GONE => tr("The PC went away: it shut down, or its host stopped.").into(),
+        NO_VIDEO_TRAFFIC => tr("No video arrived from the PC. Check that the PC's firewall lets the stream's UDP ports (47998–48010) through.").into(),
+        NO_VIDEO_FRAME => tr("Video arrived, but no complete picture. Try a lower bitrate or H.264.").into(),
+        UNEXPECTED_EARLY => tr("The stream ended right after it started. The PC may not be able to encode this size or codec.").into(),
+        PROTECTED_CONTENT => tr("The PC is showing protected content that cannot be streamed.").into(),
+        other => trf("The connection to the PC was lost ({}).", &[&other]),
     }
 }
 
@@ -344,20 +345,20 @@ fn flow_error_text(e: LaunchFlowError) -> String {
     match e {
         LaunchFlowError::HostStatus { code, message } => {
             if message.is_empty() {
-                format!("The PC refused to start the game ({code}).")
+                trf("The PC refused to start the game ({}).", &[&code])
             } else {
-                format!("The PC refused to start the game: {message} ({code})")
+                trf("The PC refused to start the game: {0} ({1})", &[&message, &code])
             }
         }
-        LaunchFlowError::Http(e) => format!("The PC could not be reached: {e}"),
-        LaunchFlowError::Declined { .. } => "The PC declined to start the game.".into(),
-        LaunchFlowError::QuitFailed => "The running game could not be closed.".into(),
+        LaunchFlowError::Http(e) => trf("The PC could not be reached: {}", &[&e]),
+        LaunchFlowError::Declined { .. } => tr("The PC declined to start the game.").into(),
+        LaunchFlowError::QuitFailed => tr("The running game could not be closed.").into(),
         LaunchFlowError::SessionOwnerDenied => {
-            "Another device's session is running on the PC and only it can end it.".into()
+            tr("Another device's session is running on the PC and only it can end it.").into()
         }
-        LaunchFlowError::AppMinimized => "The game is minimized on the PC.".into(),
+        LaunchFlowError::AppMinimized => tr("The game is minimized on the PC.").into(),
         LaunchFlowError::Local(kind) => kind.message().to_owned(),
-        other => format!("The stream could not start ({other:?})."),
+        other => trf("The stream could not start ({}).", &[&format!("{other:?}")]),
     }
 }
 
@@ -365,9 +366,9 @@ fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
     use std::io::Read;
     let mut out = [0u8; N];
     let mut f = std::fs::File::open("/dev/urandom")
-        .map_err(|e| format!("Could not read random bytes for stream encryption: {e}"))?;
+        .map_err(|e| trf("Could not read random bytes for stream encryption: {}", &[&e]))?;
     f.read_exact(&mut out)
-        .map_err(|e| format!("Could not read random bytes for stream encryption: {e}"))?;
+        .map_err(|e| trf("Could not read random bytes for stream encryption: {}", &[&e]))?;
     Ok(out)
 }
 
@@ -431,7 +432,7 @@ pub fn start(
             &events_on_error,
             Event::StreamFailed {
                 session_id,
-                message: "The stream could not start: the connection thread did not start."
+                message: tr("The stream could not start: the connection thread did not start.")
                     .to_owned(),
             },
         );
@@ -450,20 +451,20 @@ fn connect(
     // Wait for any previous detached `stop()` to finish tearing down its session and unloading NDL
     // before launching/loading the new stream.
     if !stop_gate().wait_until_idle(interrupt) {
-        return Err("Cancelled.".to_owned().into());
+        return Err(tr("Cancelled.").to_owned().into());
     }
     send_event(
         events,
         Event::Stage {
             session_id,
-            stage: "Contacting the PC…".into(),
+            stage: tr("Contacting the PC…").into(),
         },
     );
     let info: ServerInfo = client
         .server_info_https()
-        .map_err(|e| format!("The PC could not be reached: {e}"))?;
+        .map_err(|e| trf("The PC could not be reached: {}", &[&e]))?;
     if !info.paired {
-        return Err("This TV is no longer paired with the PC. Pair it again."
+        return Err(tr("This TV is no longer paired with the PC. Pair it again.")
             .to_owned()
             .into());
     }
@@ -472,14 +473,14 @@ fn connect(
             events,
             Event::Stage {
                 session_id,
-                stage: "Moving the stream here…".into(),
+                stage: tr("Moving the stream here…").into(),
             },
         );
         client
             .continue_here()
-            .map_err(|e| format!("Could not continue here: {e}"))?;
+            .map_err(|e| trf("Could not continue here: {}", &[&e]))?;
         if interrupt.is_interrupted() {
-            return Err("Cancelled.".to_owned().into());
+            return Err(tr("Cancelled.").to_owned().into());
         }
     }
     let scm = info
@@ -543,7 +544,7 @@ fn connect(
         events,
         Event::Stage {
             session_id,
-            stage: "Iniciando o jogo…".into(),
+            stage: tr("Starting the game…").into(),
         },
     );
     let transport = HostClientLaunch {
@@ -557,7 +558,7 @@ fn connect(
         LaunchOutcome::Started { launched, .. } => launched,
         LaunchOutcome::ActionCompleted(message) => {
             return Err(if message.is_empty() {
-                "The PC finished that action.".to_owned()
+                tr("The PC finished that action.").to_owned()
             } else {
                 message
             }
@@ -566,7 +567,7 @@ fn connect(
         LaunchOutcome::StoppedAutomaticStart => return Err(ConnectError::ConfirmReplace),
     };
     if !stop_gate().wait_until_idle(interrupt) {
-        return Err("Cancelled.".to_owned().into());
+        return Err(tr("Cancelled.").to_owned().into());
     }
 
     let formats = mode.format;
@@ -642,9 +643,9 @@ fn connect(
     .map_err(|e| {
         let detail = shared.take_error();
         if detail.is_empty() {
-            format!("The stream could not start: {e}")
+            trf("The stream could not start: {}", &[&e])
         } else {
-            format!("The stream could not start: {detail}")
+            trf("The stream could not start: {}", &[&detail])
         }
     })?;
     let negotiated = shared

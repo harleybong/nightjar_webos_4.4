@@ -8,6 +8,7 @@
 use std::time::{Duration, Instant};
 
 use nightjar_core::http::HostClient;
+use nightjar_desktop_config::strings::{tr, trf};
 
 /// Asks the PC to close the running game and verifies it actually closed.
 ///
@@ -30,15 +31,15 @@ pub fn quit_app(client: HostClient) -> Result<(), String> {
         .spawn(move || {
             let _ = tx.send(quit_game(&worker));
         })
-        .map_err(|e| format!("Could not start the quit request: {e}"))?;
+        .map_err(|e| trf("Could not start the quit request: {}", &[&e]))?;
     match rx.recv_timeout(Duration::from_secs(60)) {
         Ok(result) => result,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
             client.cancel_pending_requests();
-            Err("The PC did not answer while closing the game. It may still be open: try closing it again from the PC list.".to_owned())
+            Err(tr("The PC did not answer while closing the game. It may still be open: try closing it again from the PC list.").to_owned())
         }
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            Err("The quit request ended without an answer. The game may still be open on the PC.".to_owned())
+            Err(tr("The quit request ended without an answer. The game may still be open on the PC.").to_owned())
         }
     }
 }
@@ -54,7 +55,7 @@ fn quit_game(client: &HostClient) -> Result<(), String> {
                     std::thread::sleep(Duration::from_millis(500));
                     continue;
                 }
-                return Err("The PC did not close the game.".to_owned());
+                return Err(tr("The PC did not close the game.").to_owned());
             }
             Err(e) => {
                 // 599 means `/cancel` said yes but serverinfo still showed a game: the
@@ -64,14 +65,14 @@ fn quit_game(client: &HostClient) -> Result<(), String> {
                 }
                 if e.http_status() == Some(599) {
                     return Err(
-                        "The game is still running on the PC after asking it to close.".into(),
+                        tr("The game is still running on the PC after asking it to close.").into(),
                     );
                 }
                 return Err(e.to_string());
             }
         }
     }
-    Err("The PC did not close the game.".to_owned())
+    Err(tr("The PC did not close the game.").to_owned())
 }
 
 /// Polls serverinfo for up to ~5 s for the PC to stop reporting a running game.

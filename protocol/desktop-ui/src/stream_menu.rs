@@ -62,6 +62,8 @@ impl Page {
 /// What this stream offers now, as the menu's tiles need it.
 #[derive(Clone, Debug, Default)]
 pub struct Available {
+    /// An on-screen keyboard types into the PC (the TV's native keyboard).
+    pub keyboard: bool,
     /// The controller mouse, and whether it is on.
     pub mouse: Option<bool>,
     pub overlay: bool,
@@ -100,6 +102,9 @@ pub struct Available {
 /// The tiles for what is offered; app/overlay.rs draws More's rows for these same IDs.
 pub fn offers(a: &Available) -> Vec<Offer> {
     let mut offers = Vec::new();
+    if a.keyboard {
+        offers.push(Offer::action("keyboard"));
+    }
     if let Some(on) = a.mouse {
         offers.push(Offer::switch("controller_mouse", on));
     }
@@ -221,6 +226,7 @@ pub const ASSIGNABLE: [(&str, &str); 11] = [
 /// A grid tile's label.
 pub fn label(id: &str) -> &'static str {
     match id {
+        "keyboard" => tr("Keyboard"),
         "controller_mouse" => tr("Mouse"),
         "overlay" => tr("Overlay"),
         "shortcuts" => tr("Shortcuts"),
@@ -242,6 +248,7 @@ pub fn label(id: &str) -> &'static str {
 
 fn icon(id: &str) -> Icon {
     match id {
+        "keyboard" => Icon::Keyboard,
         "controller_mouse" => Icon::Mouse,
         "overlay" => Icon::Overlay,
         "shortcuts" => Icon::Keyboard,

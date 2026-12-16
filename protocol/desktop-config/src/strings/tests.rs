@@ -43,7 +43,7 @@ fn the_language_setting_follows_the_system_only_on_auto() {
 // ---- The table against the sources. ----
 
 mod sources;
-use sources::{MARKED_ONLY, SOURCES};
+use sources::{MARKED_ONLY, SOURCES, TV_MARKED};
 
 /// The source before its test module: a `#[cfg(test)]` on a single item (a test-only helper)
 /// does not end it, or the production code after the helper would go unscanned.
@@ -276,7 +276,7 @@ struct Marked {
 /// translating helpers.
 fn marked() -> Vec<Marked> {
     let mut found = Vec::new();
-    for (file, source) in SOURCES.into_iter().chain(MARKED_ONLY) {
+    for (file, source) in SOURCES.into_iter().chain(MARKED_ONLY).chain(TV_MARKED) {
         let lexed = lex(source);
         let code = lexed.code.as_str();
         for call in ["tr(", "trf(", "en("] {
@@ -339,7 +339,14 @@ fn every_marked_text_has_an_entry_in_every_language() {
         let table = lookup(*lang);
         let missing: Vec<String> = marked
             .iter()
-            .filter(|m| !table.contains_key(m.text.as_str()))
+            // A text only the TV shows is required in pt-BR alone (see `TV_MARKED`);
+            // a text the shared UI also shows is required everywhere, TV or not.
+            .filter(|m| {
+                !table.contains_key(m.text.as_str())
+                    && (*lang == Lang::PtBr
+                        || !m.file.starts_with("tv/")
+                        || marked.iter().any(|o| o.text == m.text && !o.file.starts_with("tv/")))
+            })
             .map(|m| format!("{}:{}: {:?}", m.file, m.line, m.text))
             .collect();
         assert!(missing.is_empty(), "no {lang:?} for:\n{}", missing.join("\n"));

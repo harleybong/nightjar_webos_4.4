@@ -7,14 +7,15 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use egui::{Align2, Key, Modifiers, PointerButton, Pos2, vec2};
 use nightjar_core::control::ClientMessage;
 use nightjar_core::hosts::manager::HostSnapshot;
 use nightjar_core::http::NativeLibrary;
 use nightjar_core::session::Interrupt;
-use nightjar_desktop_config::config::{ClassicApps, Settings, Store};
+use nightjar_desktop_config::config::{ClassicApps, HostRecord, Settings, Store};
+use nightjar_desktop_config::strings::{tr, trf};
 use nightjar_desktop_ui::glyphs::Icon;
 use nightjar_desktop_ui::hosts_model::{
     Apps, Art, Host as UiHost, Hosts as UiHosts, Reach, merge_native,
@@ -241,6 +242,8 @@ enum MenuPage {
     Confirm(HostExit),
     /// The saved key shortcuts, to send one to the PC.
     Shortcuts,
+    /// A shortcut being added or changed (`Overlay::draft`).
+    Editor,
     /// The commands the PC offers, and one asked about before it runs.
     Commands,
     ConfirmCommand(usize),
@@ -276,6 +279,8 @@ struct Overlay {
     decoder_behind_warned: bool,
     /// The bitrate before the Doctor's step down, for its Undo.
     doctor_undo_kbps: Option<u32>,
+    /// The shortcut the Editor page writes.
+    draft: stream_menu::Draft,
     health_drops: u64,
     /// The launch curtain while it is down: the PC's desktop stays hidden until the game is in front.
     curtain: Option<nightjar_policy::launch_curtain::Curtain>,
@@ -312,6 +317,7 @@ impl Default for Overlay {
             decoder_behind_ticks: 0,
             decoder_behind_warned: false,
             doctor_undo_kbps: None,
+            draft: stream_menu::Draft::default(),
             health_drops: 0,
             curtain: None,
             curtain_native: false,
@@ -342,6 +348,8 @@ pub struct App<'a> {
     pads: Pads,
     /// The TV's on-screen keyboard for text fields.
     keyboard: Keyboard,
+    /// The TV's keyboard is up during a stream, its text going to the PC (the Keyboard tile).
+    stream_keyboard: bool,
     tx: Sender<Event>,
     rx: Receiver<Event>,
     /// Input for the next egui frame.
@@ -382,6 +390,11 @@ pub struct App<'a> {
     /// Whether the background PC polls are parked for a connecting or running stream,
     /// reconciled every `pump` so no exit path can leave them off.
     polling_paused: bool,
+    /// `hosts.json` as last read by `sync_model`, with the file's mtime and length:
+    /// rereading and reparsing it on every hosts-changed event was disk I/O and JSON
+    /// work on the UI thread for a file that rarely changes. Any write, ours or the
+    /// manager's, moves the mtime (or the length) and the next sync rereads.
+    records_cache: Option<(SystemTime, u64, Vec<HostRecord>)>,
     /// Last applied screensaver-inhibit state so `SDL_DisableScreenSaver`/`Enable` stays idempotent.
     screen_awake_applied: Option<bool>,
 }
@@ -423,7 +436,13 @@ impl<'a> App<'a> {
         launcher.hidden_games = store.hidden_games();
         launcher.tv_hevc = crate::smp::supports(crate::smp::Codec::Hevc);
         launcher.tv_uhd = panel.width >= 3840 && panel.height >= 2160 && crate::smp::supports(crate::smp::Codec::Avc);
-        launcher.system_languages = vec!["pt-BR".into()];
+        launcher.system_languages = crate::settings::system_languages();
+        // The shared launcher resolves the Language setting against these in `sync_look`;
+        // set it now too so toasts before the first frame are already in that language.
+        nightjar_desktop_config::strings::set(nightjar_desktop_config::strings::resolve(
+            launcher.settings.language,
+            &launcher.system_languages,
+        ));
         launcher.input_source = InputSource::Keyboard;
         egui.options_mut(|o| o.zoom_with_keyboard = false);
         let waker: nightjar_desktop_config::hosts_types::Waker = Arc::new(|| {});
@@ -440,6 +459,7 @@ impl<'a> App<'a> {
             pads_view: PadsView::default(),
             pads: Pads::default(),
             keyboard: Keyboard::default(),
+            stream_keyboard: false,
             tx,
             rx,
             input: Vec::new(),
@@ -466,6 +486,7 @@ impl<'a> App<'a> {
             launcher_awake_until: None,
             was_streaming: false,
             polling_paused: false,
+            records_cache: None,
             screen_awake_applied: None,
         };
         app.pads.configure(&app.launcher.settings);
@@ -547,7 +568,21 @@ impl<'a> App<'a> {
 
     /// Brings the interface's PCs in line with `hosts.json` and the engine's polling.
     fn sync_model(&mut self) {
-        let records = self.store.hosts();
+        let stamp = std::fs::metadata(self.store.dir().join("hosts.json"))
+            .and_then(|m| m.modified().map(|t| (t, m.len())))
+            .ok();
+        let fresh = match (&self.records_cache, stamp) {
+            (Some((mtime, len, _)), Some((t, l))) => *mtime == t && *len == l,
+            _ => false,
+        };
+        if !fresh {
+            let records = self.store.hosts();
+            self.records_cache = stamp.map(|(t, l)| (t, l, records));
+        }
+        let records: Vec<HostRecord> = match &self.records_cache {
+            Some((_, _, cached)) => cached.clone(),
+            None => self.store.hosts(),
+        };
         let snapshots: HashMap<String, HostSnapshot> = self
             .hosts
             .snapshots()
@@ -858,7 +893,7 @@ impl<'a> App<'a> {
             sdl::CONTROLLERDEVICEADDED => {
                 if let Some((name, instance_id)) = self.pads.added(self.sdl, e.controller_which()) {
                     self.pads_view = self.pads.view();
-                    self.toast(format!("Controller connected: {name}"));
+                    self.toast(trf("Controller connected: {}", &[&name]));
                     if let Some(running) = &self.running {
                         let pads = &mut self.pads;
                         running.session.input(|q| pads.announce(q, instance_id));
@@ -868,7 +903,7 @@ impl<'a> App<'a> {
             sdl::CONTROLLERDEVICEREMOVED => {
                 if let Some(number) = self.pads.removed(self.sdl, e.controller_which()) {
                     self.pads_view = self.pads.view();
-                    self.toast("Controller disconnected".to_owned());
+                    self.toast(tr("Controller disconnected").to_owned());
                     if let Some(running) = &self.running {
                         let pads = &self.pads;
                         running.session.input(|q| pads.send_removed(q, number));
@@ -1043,6 +1078,19 @@ impl<'a> App<'a> {
             return;
         }
         if self.streaming_input() {
+            if self.stream_keyboard_up() {
+                // Back closes the keyboard, not the stream: the Control Center stays shut.
+                if input::is_back_key(&key) {
+                    if down && !key.repeat {
+                        self.close_stream_keyboard();
+                    }
+                    return;
+                }
+                // Its text arrives as TEXTINPUT; Backspace, Enter and shortcuts stay keys.
+                if input::types_text(&key) {
+                    return;
+                }
+            }
             if input::is_back_key(&key) || input::is_exit_key(&key) {
                 // A held Back repeats; only its first press opens the Control Center.
                 if down && !key.repeat {
@@ -1092,7 +1140,7 @@ impl<'a> App<'a> {
                     self.sdl.hide_pointer();
                     self.keyboard.arrowed();
                 }
-                if nav == Nav::Ok && !self.overlay.open {
+                if nav == Nav::Ok && (!self.overlay.open || self.overlay.page == MenuPage::Editor) {
                     // OK on a text field opens the TV's keyboard; its release stays here too.
                     if down && !key.repeat && self.keyboard.open_on_ok(self.sdl) {
                         self.dirty = true;
@@ -1139,11 +1187,54 @@ impl<'a> App<'a> {
     /// keyboard layout and Shift applied), which replaces that press's own.
     fn text_input(&mut self, text: String, key_text: Option<usize>) {
         if self.streaming_input() {
+            if self.stream_keyboard_up() {
+                let text: String = text.chars().filter(|c| !c.is_control()).collect();
+                if !text.is_empty() {
+                    self.with_input(|q| {
+                        let _ = q.send_text(&text);
+                    });
+                }
+            }
             return;
         }
         if apply_text_input(&mut self.input, text, key_text) {
             self.dirty = true;
         }
+    }
+
+    /// Opens the TV's keyboard over the stream, its text typed on the PC.
+    fn open_stream_keyboard(&mut self) {
+        self.close_menu();
+        if !self.sdl.has_screen_keyboard() {
+            self.toast(
+                nightjar_desktop_config::strings::tr("This TV has no on-screen keyboard.")
+                    .to_owned(),
+            );
+            return;
+        }
+        self.release_stream_inputs();
+        self.sdl.start_text();
+        self.stream_keyboard = true;
+        self.dirty = true;
+        self.toast(
+            nightjar_desktop_config::strings::tr("Type on the PC. BACK closes the keyboard.")
+                .to_owned(),
+        );
+    }
+
+    fn close_stream_keyboard(&mut self) {
+        if std::mem::take(&mut self.stream_keyboard) {
+            self.sdl.stop_text();
+            self.dirty = true;
+        }
+    }
+
+    /// Whether the stream's keyboard is still up: the TV can close it on its own (its close key).
+    fn stream_keyboard_up(&mut self) -> bool {
+        if self.stream_keyboard && !self.sdl.text_active() {
+            self.stream_keyboard = false;
+        }
+        self.stream_keyboard
     }
 
     fn nav(&mut self, key: Key) {
@@ -1172,7 +1263,7 @@ impl<'a> App<'a> {
     }
 
     fn unavailable(&mut self) {
-        self.toast("Not available on the TV.".to_owned());
+        self.toast(tr("Not available on the TV.").to_owned());
     }
 
     fn command(&mut self, command: Command) {
@@ -1327,14 +1418,14 @@ impl<'a> App<'a> {
                 if !text.is_empty() {
                     self.launcher.dialog = Dialog::None;
                     self.hosts.add_manual(text.clone());
-                    self.launcher.toast(format!("Looking for a PC at {text}…"));
+                    self.launcher.toast(trf("Looking for a PC at {}…", &[&text]));
                 }
             }
             Command::Wake(host) => {
                 if let Some(uuid) = self.uuid_of(host) {
                     self.hosts.wake(&uuid);
                     self.launcher.toast(
-                        "Wake-on-LAN sent. The PC can take a minute to come online.".to_owned(),
+                        tr("Wake-on-LAN sent. The PC can take a minute to come online.").to_owned(),
                     );
                 }
             }
@@ -1397,7 +1488,7 @@ impl<'a> App<'a> {
                     );
                     if let Err(e) = self.store.save_controller_mappings(&mappings) {
                         self.launcher
-                            .message("Could not save controller mapping", e.to_string());
+                            .message(tr("Could not save controller mapping"), e.to_string());
                     }
                     self.pads.set_mappings(mappings);
                     self.pads_view = self.pads.view();
@@ -1444,7 +1535,7 @@ impl<'a> App<'a> {
                 // worker and wakes the loop when an answer lands.
                 let client = self
                     .uuid_of(host)
-                    .ok_or_else(|| "This PC is no longer known.".to_owned())
+                    .ok_or_else(|| tr("This PC is no longer known.").to_owned())
                     .and_then(|uuid| self.hosts.client(&uuid));
                 match client {
                     Ok(client) => self.launcher.neural.open(
@@ -1465,7 +1556,7 @@ impl<'a> App<'a> {
             }
             Command::SearchAgain => {
                 self.launcher
-                    .toast("Nightjar keeps looking for PCs on this network.".to_owned());
+                    .toast(tr("Nightjar keeps looking for PCs on this network.").to_owned());
             }
             Command::Quit => self.quit = true,
             // Game facts, sign-in and the start screen are the desktop's: nothing to do here.
@@ -1475,7 +1566,7 @@ impl<'a> App<'a> {
             | Command::WantFacts(_)
             | Command::PinPassed
             | Command::PinCancelled => {}
-            Command::OpenWebUi(url) => self.launcher.message("Open on another device", url),
+            Command::OpenWebUi(url) => self.launcher.message(tr("Open on another device"), url),
             _ => self.unavailable(),
         }
     }
@@ -1622,8 +1713,8 @@ impl<'a> App<'a> {
         };
         let Some(app) = app else {
             self.launcher.message(
-                "Can’t start",
-                "The game is not in the PC’s list. Load the games again.",
+                tr("Can’t start"),
+                tr("The game is not in the PC’s list. Load the games again."),
             );
             return;
         };
@@ -1632,7 +1723,7 @@ impl<'a> App<'a> {
             // right now (still starting up, or just removed): say so instead of a
             // tap that silently does nothing. `reconnect` already toasts for the
             // same case; its toast overwrites this one, so that path is unchanged.
-            self.toast("Could not reach this PC right now. Try again in a moment.".to_owned());
+            self.toast(tr("Could not reach this PC right now. Try again in a moment.").to_owned());
             return;
         };
         // The PC's and the game's own settings over the shared ones, as the desktop starts them.
@@ -1661,7 +1752,7 @@ impl<'a> App<'a> {
             view: ConnectingView {
                 app: app.name.clone(),
                 host: h.display_name().to_owned(),
-                stage: "Connecting".to_owned(),
+                stage: tr("Connecting").to_owned(),
                 host_id: host,
                 app_id,
             },
@@ -1700,6 +1791,7 @@ impl<'a> App<'a> {
         // Prime trigger hysteresis before `release_stream_inputs` zeroes raw axes.
         self.overlay.triggers.prime(self.pads.triggers_held());
         self.release_stream_inputs();
+        self.close_stream_keyboard();
         self.overlay.open = true;
         self.overlay.page = MenuPage::Grid;
         self.overlay.focus_first = true;
@@ -1810,7 +1902,7 @@ impl<'a> App<'a> {
         };
         let client = match self.hosts.client(&uuid) {
             Ok(client) => client,
-            Err(e) => return self.toast(format!("Could not change the PC’s audio: {e}")),
+            Err(e) => return self.toast(trf("Could not change the PC’s audio: {}", &[&e])),
         };
         self.overlay.host_audio.busy = true;
         let tx = self.tx.clone();
@@ -1836,6 +1928,9 @@ impl<'a> App<'a> {
     fn menu_back(&mut self) {
         if self.overlay.page == MenuPage::Grid {
             self.close_menu();
+        } else if self.overlay.page == MenuPage::Editor {
+            self.overlay.page = MenuPage::Shortcuts;
+            self.overlay.focus_first = true;
         } else {
             self.overlay.page = MenuPage::Grid;
             self.overlay.focus_first = true;
@@ -1849,6 +1944,7 @@ impl<'a> App<'a> {
             return;
         }
         self.release_stream_inputs();
+        self.close_stream_keyboard();
         let Some(running) = self.running.take() else {
             return;
         };
@@ -1863,14 +1959,14 @@ impl<'a> App<'a> {
         let quit = if quit {
             match self.hosts.client(&uuid) {
                 Ok(client) => {
-                    self.toast("Closing the game on the PC…".to_owned());
+                    self.toast(tr("Closing the game on the PC…").to_owned());
                     Some((client, self.tx.clone(), uuid.clone()))
                 }
                 Err(e) => {
                     // No client to ask the PC with: say so instead of ending the stream
                     // and leaving the game open in silence.
                     self.launcher
-                        .message("The game was not closed", e);
+                        .message(tr("The game was not closed"), e);
                     None
                 }
             }
@@ -1880,7 +1976,7 @@ impl<'a> App<'a> {
         let quitting = quit.is_some();
         stream::stop(running, quit);
         if let Some(message) = message {
-            self.launcher.message("Stream ended", message);
+            self.launcher.message(tr("Stream ended"), message);
         }
         // When quitting, the app list is refreshed by the `Event::Quit` answer once the
         // PC has actually closed the game; refreshing here would read the list while the
@@ -1913,7 +2009,7 @@ impl<'a> App<'a> {
             );
             if app_known && self.connecting.is_none() && self.running.is_none() {
                 self.toast(
-                    "Could not reconnect right now. Open the game again from the PC list."
+                    tr("Could not reconnect right now. Open the game again from the PC list.")
                         .to_owned(),
                 );
             }
@@ -1929,7 +2025,7 @@ impl<'a> App<'a> {
             logf!("went to the background: stopping the stream, the game keeps running");
             self.end_stream(
                 false,
-                Some("The stream stopped when Nightjar went to the background. The game is still running on the PC: choose it to continue.".into()),
+                Some(tr("The stream stopped when Nightjar went to the background. The game is still running on the PC: choose it to continue.").into()),
             );
         }
         if let Some(connecting) = self.connecting.take() {
@@ -1940,6 +2036,7 @@ impl<'a> App<'a> {
 
     fn menu_chosen(&mut self, chosen: Chosen) {
         match chosen {
+            Chosen::Tile("keyboard") => self.open_stream_keyboard(),
             Chosen::Tile("overlay") => {
                 self.launcher.settings.overlay = !self.launcher.settings.overlay;
                 let _ = self.store.save_settings(&self.launcher.settings);
@@ -1957,7 +2054,7 @@ impl<'a> App<'a> {
                     .replay
                     .request(rubylight_protocol::stream_dvr::Op::SaveClip);
                 self.send_control(ClientMessage::StreamDvr(request));
-                self.toast("Saving the last moments as a clip on the PC…".to_owned());
+                self.toast(tr("Saving the last moments as a clip on the PC…").to_owned());
             }
             Chosen::Tile("record") => {
                 let op = if self.overlay.replay.recording() {
@@ -1988,7 +2085,7 @@ impl<'a> App<'a> {
             }
             Chosen::Tile("disconnect") => self.end_stream(false, None),
             Chosen::Tile("picture") => {
-                self.toast("Picture: the TV’s settings key opens its picture settings.".to_owned())
+                self.toast(tr("Picture: the TV’s settings key opens its picture settings.").to_owned())
             }
             Chosen::Tile(id) => {
                 if let Some(exit) = [HostExit::End, HostExit::CloseGame, HostExit::QuitApp]
@@ -2001,7 +2098,23 @@ impl<'a> App<'a> {
                     self.unavailable();
                 }
             }
-            Chosen::Shortcut(_) | Chosen::Add => self.unavailable(),
+            Chosen::Shortcut(index) => {
+                if let Some(keys) = self
+                    .launcher
+                    .shortcuts
+                    .data
+                    .get(index)
+                    .map(|s| s.keys.clone())
+                {
+                    self.close_menu();
+                    self.send_shortcut(&keys);
+                }
+            }
+            Chosen::Add => {
+                self.overlay.draft = stream_menu::Draft::default();
+                self.overlay.page = MenuPage::Editor;
+                self.overlay.focus_first = true;
+            }
         }
     }
 
@@ -2092,7 +2205,7 @@ impl<'a> App<'a> {
             } else if crate::media::resource_lost() {
                 self.end_stream(
                     false,
-                    Some("A TV liberou o decodificador. Abra o jogo novamente para reconectar.".into()),
+                    Some(tr("The TV freed the decoder. Open the game again to reconnect.").into()),
                 );
             } else {
                 self.update_stats();
@@ -2147,8 +2260,8 @@ impl<'a> App<'a> {
             Event::Added { result } => {
                 self.sync_model();
                 match result {
-                    Ok(name) => self.launcher.toast(format!("Added {name}.")),
-                    Err(e) => self.launcher.message("PC not found", e),
+                    Ok(name) => self.launcher.toast(trf("Added {}.", &[&name])),
+                    Err(e) => self.launcher.message(tr("PC not found"), e),
                 }
                 self.dirty = true;
             }
@@ -2305,7 +2418,7 @@ impl<'a> App<'a> {
             }
             Event::Quit { uuid, result } => {
                 if let Err(e) = result {
-                    self.launcher.message("The game was not closed", e);
+                    self.launcher.message(tr("The game was not closed"), e);
                 }
                 if let Some(id) = self.id_of(&uuid) {
                     self.hosts.refresh(&uuid);
@@ -2317,7 +2430,7 @@ impl<'a> App<'a> {
                 if let Err(e) = result {
                     // The stream is still up, so the user can try again instead of
                     // finding the game open on the PC with the TV back at the menu.
-                    self.toast(format!("The PC refused: {e}"));
+                    self.toast(trf("The PC refused: {}", &[&e]));
                     self.dirty = true;
                     return;
                 }
@@ -2325,7 +2438,7 @@ impl<'a> App<'a> {
             }
             Event::Woke { result } => {
                 if let Err(e) = result {
-                    self.launcher.message("Wake-on-LAN failed", e);
+                    self.launcher.message(tr("Wake-on-LAN failed"), e);
                     self.dirty = true;
                 }
             }
@@ -2493,7 +2606,7 @@ impl<'a> App<'a> {
                     if self.overlay.page == MenuPage::Grid {
                         self.overlay.select_guests = true;
                     } else {
-                        self.toast(format!("{name} wants to join your game"));
+                        self.toast(trf("{} wants to join your game", &[&name]));
                     }
                 }
                 if self.overlay.open {
@@ -2627,9 +2740,9 @@ impl<'a> App<'a> {
                         if let Some(running) = self.running.as_mut() {
                             running.bitrate_kbps = kbps;
                         }
-                        self.toast(format!("Bitrate {} Mbps", kbps / 1000));
+                        self.toast(trf("Bitrate {} Mbps", &[&(kbps / 1000)]));
                     }
-                    Err(e) => self.toast(format!("The PC kept its bitrate: {e}")),
+                    Err(e) => self.toast(trf("The PC kept its bitrate: {}", &[&e])),
                 }
             }
         }
@@ -2708,7 +2821,7 @@ impl<'a> App<'a> {
             self.overlay.bitrate_kbps = status.kbps;
             status.label
         } else {
-            "Manual"
+            tr("Manual")
         };
         let received = stats.video.frames_completed;
         let (rx_fps, dec_fps) = match self.overlay.sample {
@@ -2792,22 +2905,22 @@ impl<'a> App<'a> {
         );
         self.overlay.stats = vec![
             (
-                "Bitrate".into(),
+                tr("Bitrate").into(),
                 format!(
                     "{:.1} Mbps · {rate_label}",
                     running.bitrate_kbps as f64 / 1000.0
                 ),
             ),
             (
-                "Video".into(),
+                tr("Video").into(),
                 format!(
                     "{}×{} · {} fps · {}",
                     running.width, running.height, running.fps, running.codec
                 ),
             ),
-            ("Recebidos".into(), format!("{rx_fps:.1} fps")),
-            ("Entregues ao decodificador".into(), format!("{dec_fps:.1} fps")),
-            ("Ida e volta".into(), rtt),
+            (tr("Received").into(), format!("{rx_fps:.1} fps")),
+            (tr("Delivered to the decoder").into(), format!("{dec_fps:.1} fps")),
+            (tr("Round trip").into(), rtt),
         ];
         if starfish_us != 0 {
             self.overlay.stats.push((
@@ -2821,10 +2934,10 @@ impl<'a> App<'a> {
             if let Some((avg, p95)) = t.host {
                 self.overlay
                     .stats
-                    .push(("PC encode".into(), format!("{avg:.1} ms (p95 {p95:.1})")));
+                    .push((tr("PC encode").into(), format!("{avg:.1} ms (p95 {p95:.1})")));
             }
             self.overlay.stats.push((
-                "Frame transfer".into(),
+                tr("Frame transfer").into(),
                 format!("{:.1} ms (most {:.1})", t.arrive.0, t.arrive.1),
             ));
             self.overlay.stats.push((
@@ -2832,7 +2945,7 @@ impl<'a> App<'a> {
                 format!("{:.2} ms (most {:.1})", t.handoff.0, t.handoff.1),
             ));
             self.overlay.stats.push((
-                "Frame size".into(),
+                tr("Frame size").into(),
                 format!("{:.0} KB (most {:.0})", t.kb.0, t.kb.1),
             ));
             let sum = rtt_ms.unwrap_or(0.0) / 2.0
@@ -2840,15 +2953,15 @@ impl<'a> App<'a> {
                 + t.arrive.0
                 + t.handoff.0;
             self.overlay.stats.push((
-                "Measured delay".into(),
-                format!("≈ {sum:.0} ms + TV decoding and picture"),
+                tr("Measured delay").into(),
+                trf("≈ {} ms + TV decoding and picture", &[&format!("{sum:.0}")]),
             ));
         }
         self.overlay.stats.extend([(
-            "Frames lost".into(),
-            format!(
-                "{} · recovered {}",
-                stats.video.frame_drops, stats.video.packets_recovered
+            tr("Frames lost").into(),
+            trf(
+                "{0} · recovered {1}",
+                &[&stats.video.frame_drops, &stats.video.packets_recovered]
             ),
         )]);
         self.dirty = true;
@@ -3087,7 +3200,7 @@ impl<'a> App<'a> {
             );
         }
         if self.overlay.poor {
-            stream_hud::toast(ctx, "Poor connection");
+            stream_hud::toast(ctx, tr("Poor connection"));
         } else if let Some((text, _)) = &self.overlay.toast {
             stream_hud::toast(ctx, text);
         }
@@ -3095,6 +3208,7 @@ impl<'a> App<'a> {
             return;
         }
         let available = stream_menu::Available {
+            keyboard: self.sdl.has_screen_keyboard(),
             mouse: (self.pads.count() > 0).then(|| self.pads.mouse_active()),
             overlay: self.launcher.settings.overlay,
             shortcuts: true,
@@ -3115,6 +3229,11 @@ impl<'a> App<'a> {
             exits: self.exits(),
         };
         let shortcuts = &self.launcher.shortcuts;
+        // The editor works on a copy, kept when it saves or deletes.
+        let mut edited_shortcuts =
+            (self.overlay.page == MenuPage::Editor).then(|| shortcuts.clone());
+        let mut draft = std::mem::take(&mut self.overlay.draft);
+        let mut editor_done = None;
         let gates = Gates {
             stream_dvr: available.dvr.is_some(),
             ..Gates::default()
@@ -3129,10 +3248,12 @@ impl<'a> App<'a> {
         let focus_first = std::mem::take(&mut self.overlay.focus_first);
         let heading = match page {
             MenuPage::Grid => title.clone(),
-            MenuPage::Confirm(_) => "Quit the game?".to_owned(),
-            MenuPage::Shortcuts => "Keyboard shortcuts".to_owned(),
-            MenuPage::Commands | MenuPage::ConfirmCommand(_) => "PC commands".to_owned(),
-            MenuPage::Doctor => "Stream Doctor".to_owned(),
+            MenuPage::Confirm(_) => tr("Quit the game?").to_owned(),
+            MenuPage::Shortcuts => tr("Keyboard shortcuts").to_owned(),
+            MenuPage::Editor if draft.id.is_some() => tr("Edit shortcut").to_owned(),
+            MenuPage::Editor => tr("New shortcut").to_owned(),
+            MenuPage::Commands | MenuPage::ConfirmCommand(_) => tr("PC commands").to_owned(),
+            MenuPage::Doctor => tr("Stream Doctor").to_owned(),
         };
         // The Doctor's verdict, from what this stream measured.
         let (diagnosis, technical) = if page == MenuPage::Doctor {
@@ -3251,7 +3372,7 @@ impl<'a> App<'a> {
                         });
                         if slider && runtime_bitrate {
                             ui.add_space(cards::GAP);
-                            cards::wide(ui, Icon::Gauge, "Quality", None, |ui| {
+                            cards::wide(ui, Icon::Gauge, tr("Quality"), None, |ui| {
                                 slid = bitrate_slider_limited(ui, &mut kbps, slider_enabled, max_bitrate_kbps);
                             });
                         }
@@ -3275,7 +3396,7 @@ impl<'a> App<'a> {
                             if menu_style::action(
                                 ui,
                                 Icon::Gauge,
-                                "Why did my stream stutter?",
+                                tr("Why did my stream stutter?"),
                                 None,
                             )
                             .clicked()
@@ -3298,7 +3419,7 @@ impl<'a> App<'a> {
                                                 ),
                                             ),
                                             None => {
-                                                ui.weak("Waiting for the PC…");
+                                                ui.weak(tr("Waiting for the PC…"));
                                             }
                                         }
                                         continue;
@@ -3339,12 +3460,12 @@ impl<'a> App<'a> {
                                         "controller_settings" if settings_asked => {
                                             menu_style::note(
                                                 ui,
-                                                "Opening controller settings leaves the stream; the game keeps running on the PC.",
+                                                tr("Opening controller settings leaves the stream; the game keeps running on the PC."),
                                             );
                                             menu_style::action(
                                                 ui,
                                                 Icon::Controller,
-                                                "Leave and open controller settings",
+                                                tr("Leave and open controller settings"),
                                                 None,
                                             )
                                             .clicked()
@@ -3352,15 +3473,15 @@ impl<'a> App<'a> {
                                         "controller_settings" => menu_style::action(
                                             ui,
                                             Icon::Controller,
-                                            "Controller settings",
+                                            tr("Controller settings"),
                                             None,
                                         )
                                         .clicked(),
                                         "picture" => {
                                             let label = if overlay_on {
-                                                "Performance overlay: On"
+                                                tr("Performance overlay: On")
                                             } else {
-                                                "Performance overlay: Off"
+                                                tr("Performance overlay: Off")
                                             };
                                             menu_style::action(ui, Icon::Overlay, label, None)
                                                 .clicked()
@@ -3368,7 +3489,7 @@ impl<'a> App<'a> {
                                         _ => menu_style::action(
                                             ui,
                                             Icon::Reconnect,
-                                            "Reconnect",
+                                            tr("Reconnect"),
                                             None,
                                         )
                                         .clicked(),
@@ -3402,7 +3523,7 @@ impl<'a> App<'a> {
                             );
                         }
                         ui.add_space(nightjar_desktop_ui::theme::space::M);
-                        let back = menu_style::action(ui, Icon::Back, "Back", None);
+                        let back = menu_style::action(ui, Icon::Back, tr("Back"), None);
                         if focus_first {
                             back.request_focus();
                         }
@@ -3415,8 +3536,23 @@ impl<'a> App<'a> {
                             Some(stream_menu::ShortcutChoice::Send(shortcut)) => {
                                 send = Some(shortcut.keys.clone())
                             }
-                            Some(_) => next = Some(MenuPage::Shortcuts),
+                            Some(stream_menu::ShortcutChoice::Edit(index)) => {
+                                draft = stream_menu::Draft::edit(&shortcuts.data[index]);
+                                next = Some(MenuPage::Editor);
+                            }
+                            Some(stream_menu::ShortcutChoice::Add) => {
+                                draft = stream_menu::Draft::default();
+                                next = Some(MenuPage::Editor);
+                            }
                             None => {}
+                        }
+                    }
+                    MenuPage::Editor => {
+                        if let Some(saved) = edited_shortcuts.as_mut() {
+                            match stream_menu::editor(ui, &mut draft, saved, focus_first) {
+                                stream_menu::Edited::Stay => {}
+                                done => editor_done = Some(done),
+                            }
                         }
                     }
                     MenuPage::Commands => {
@@ -3434,7 +3570,7 @@ impl<'a> App<'a> {
                             }
                         }
                         ui.add_space(nightjar_desktop_ui::theme::space::M);
-                        let back = menu_style::action(ui, Icon::Back, "Back", None);
+                        let back = menu_style::action(ui, Icon::Back, tr("Back"), None);
                         if focus_first && !focused_first {
                             back.request_focus();
                         }
@@ -3444,10 +3580,10 @@ impl<'a> App<'a> {
                     }
                     MenuPage::ConfirmCommand(index) => {
                         let name = commands.get(index).cloned().unwrap_or_default();
-                        menu_style::text_block(ui, &format!("Run ‘{name}’ on the PC?"));
+                        menu_style::text_block(ui, &trf("Run ‘{}’ on the PC?", &[&name]));
                         ui.horizontal(|ui| {
-                            let yes = menu_style::button(ui, "Run command");
-                            let no = menu_style::button(ui, "Cancel");
+                            let yes = menu_style::button(ui, tr("Run command"));
+                            let no = menu_style::button(ui, tr("Cancel"));
                             if focus_first {
                                 no.request_focus();
                             }
@@ -3479,6 +3615,7 @@ impl<'a> App<'a> {
             || leave.is_some()
             || send.is_some()
             || run.is_some()
+            || editor_done.is_some()
             || next.is_some();
         self.overlay.bitrate_kbps = kbps;
         if slid {
@@ -3540,6 +3677,20 @@ impl<'a> App<'a> {
         if let Some(leave) = leave {
             self.menu_leave(leave);
         }
+        self.overlay.draft = draft;
+        match editor_done {
+            Some(stream_menu::Edited::Changed) => {
+                if let Some(saved) = edited_shortcuts {
+                    self.launcher.shortcuts = saved;
+                    if let Err(e) = self.store.save_shortcuts(&self.launcher.shortcuts) {
+                        logf!("saving shortcuts failed: {e}");
+                    }
+                }
+                next = Some(MenuPage::Shortcuts);
+            }
+            Some(_) => next = Some(MenuPage::Shortcuts),
+            None => {}
+        }
         if let Some(keys) = send {
             self.close_menu();
             self.send_shortcut(&keys);
@@ -3586,7 +3737,7 @@ impl<'a> App<'a> {
                 &tx_on_error,
                 Event::Bitrate {
                     session_id,
-                    result: Err("the bitrate request did not start".to_owned()),
+                    result: Err(tr("The bitrate request did not start").to_owned()),
                 },
             );
         }
@@ -3599,7 +3750,7 @@ impl<'a> App<'a> {
             .map(|name| nightjar_policy::shortcuts::key_code(name))
             .collect::<Option<Vec<u16>>>()
         else {
-            self.toast("This shortcut has a key the TV cannot send.".to_owned());
+            self.toast(tr("This shortcut has a key the TV cannot send.").to_owned());
             return;
         };
         let mut codes = codes;
@@ -3681,7 +3832,7 @@ impl<'a> App<'a> {
             return;
         };
         if let Err(e) = running.session.send(message) {
-            self.toast(format!("The PC could not be asked: {e}"));
+            self.toast(trf("The PC could not be asked: {}", &[&e]));
         }
     }
 
@@ -3705,8 +3856,8 @@ impl<'a> App<'a> {
             .cloned()
             .unwrap_or_default();
         self.toast(match sent {
-            Ok(()) => format!("Sent ‘{name}’ to the PC."),
-            Err(e) => format!("Could not send the command: {e}"),
+            Ok(()) => trf("Sent ‘{}’ to the PC.", &[&name]),
+            Err(e) => trf("Could not send the command: {}", &[&e]),
         });
     }
 
@@ -3738,9 +3889,9 @@ impl<'a> App<'a> {
 /// (`Start + Back`, matching `shortcuts::stream_controls_mask()`) rather than the Quit chord.
 fn stream_controls_hint(pad_count: usize) -> &'static str {
     if pad_count == 0 {
-        "BACK on the remote opens the Control Center."
+        tr("BACK on the remote opens the Control Center.")
     } else {
-        "BACK on the remote, or Start + Back on the controller, opens the Control Center."
+        tr("BACK on the remote, or Start + Back on the controller, opens the Control Center.")
     }
 }
 

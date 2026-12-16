@@ -141,3 +141,21 @@ pub(super) const MARKED_ONLY: [(&str, &str); 35] = [
     ("stream/pipeline/ffmpeg.rs", include_str!("../../../../desktop-media/src/stream/pipeline/ffmpeg.rs")),
     ("stream/pipeline/shared.rs", include_str!("../../../../desktop-media/src/stream/pipeline/shared.rs")),
 ];
+
+/// The TV interface's own texts (`protocol/webos/src/tv`). Read for their marked texts
+/// only, like [`MARKED_ONLY`], but a text that only the TV shows is required in the
+/// pt-BR table alone: the fork's TV speaks Portuguese first, and the other tables fall
+/// back to the English literal until someone translates them.
+pub(super) const TV_MARKED: [(&str, &str); 11] = [
+    ("tv/app.rs", include_str!("../../../../webos/src/tv/app.rs")),
+    ("tv/bitrate.rs", include_str!("../../../../webos/src/tv/bitrate.rs")),
+    ("tv/extras.rs", include_str!("../../../../webos/src/tv/extras.rs")),
+    ("tv/guests.rs", include_str!("../../../../webos/src/tv/guests.rs")),
+    ("tv/hosts.rs", include_str!("../../../../webos/src/tv/hosts.rs")),
+    ("tv/media.rs", include_str!("../../../../webos/src/tv/media.rs")),
+    ("tv/pads.rs", include_str!("../../../../webos/src/tv/pads.rs")),
+    ("tv/power.rs", include_str!("../../../../webos/src/tv/power.rs")),
+    ("tv/quit.rs", include_str!("../../../../webos/src/tv/quit.rs")),
+    ("tv/smp.rs", include_str!("../../../../webos/src/tv/smp.rs")),
+    ("tv/stream.rs", include_str!("../../../../webos/src/tv/stream.rs")),
+];

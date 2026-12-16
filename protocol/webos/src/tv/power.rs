@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use nightjar_core::hosts::power::{self as core, Handed, PcPowerFailure, SleepFailure};
 use nightjar_core::http::{Error, HostClient, LateRefusal, PcPower};
+use nightjar_desktop_config::strings::{tr, trf};
 use nightjar_desktop_ui::hosts_model::{
     self as ui, PC_POWER_BUSY, SLEEP_BUSY, SLEEP_NOT_ALLOWED, SLEEP_UNSUPPORTED,
 };
@@ -81,13 +82,13 @@ pub enum Answer {
 
 pub fn describe(error: &Error) -> String {
     match error {
-        Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => "The PC did not answer.".into(),
+        Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => tr("The PC did not answer.").into(),
         Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-            "The PC refused the connection. Is its streaming app running?".into()
+            tr("The PC refused the connection. Is its streaming app running?").into()
         }
-        Error::Status { code: 401, .. } | Error::NotPaired => "This PC is not paired.".into(),
+        Error::Status { code: 401, .. } | Error::NotPaired => tr("This PC is not paired.").into(),
         Error::CertificateMismatch => {
-            "The PC presented a different certificate. Pair it again.".into()
+            tr("The PC presented a different certificate. Pair it again.").into()
         }
         other => {
             let text = other.to_string();
@@ -114,7 +115,7 @@ fn sleep_failure(err: SleepFailure) -> String {
         SleepFailure::Unavailable(SleepUnavailableReason::NotAllowed) => SLEEP_NOT_ALLOWED.into(),
         SleepFailure::Unavailable(SleepUnavailableReason::Busy) => SLEEP_BUSY.into(),
         SleepFailure::Refused { message, .. } if !message.is_empty() => message,
-        SleepFailure::Refused { status, .. } => format!("The PC refused with status {status}."),
+        SleepFailure::Refused { status, .. } => trf("The PC refused with status {}.", &[&status]),
         SleepFailure::Transport(e) => describe(&e),
     }
 }
@@ -213,7 +214,7 @@ pub fn install_update(
         .install_host_update()
         .map_err(|e| native_error(&e))
         .and_then(|u| {
-            core::update_target(&u).map_err(|_| "The PC has no update to install.".to_owned())
+            core::update_target(&u).map_err(|_| tr("The PC has no update to install.").to_owned())
         }) {
         Ok(target) => target,
         Err(e) => return send(answer(Err(e))),
@@ -232,22 +233,24 @@ pub fn install_update(
     ) {
         UpdateStepAction::Back { version } => Ok(ui::UpdateStep::Back(version)),
         UpdateStepAction::UpdateFailed { error } => {
-            Err(error.unwrap_or_else(|| "The update failed on the PC.".to_owned()))
+            Err(error.unwrap_or_else(|| tr("The update failed on the PC.").to_owned()))
         }
         UpdateStepAction::CameBackOn {
             current_version,
             error,
         } => {
-            let back = format!(
-                "The PC came back on version {current_version}; the update did not install."
+            let back = trf(
+                "The PC came back on version {}; the update did not install.",
+                &[&current_version],
             );
             Err(error.map_or(back.clone(), |e| format!("{back} {e}")))
         }
-        UpdateStepAction::TimedOut { target } => Err(format!(
-            "The PC did not come back with version {target} in time."
+        UpdateStepAction::TimedOut { target } => Err(trf(
+            "The PC did not come back with version {} in time.",
+            &[&target],
         )),
         UpdateStepAction::Continue | UpdateStepAction::Waiting { .. } => {
-            Err("The update failed on the PC.".to_owned())
+            Err(tr("The update failed on the PC.").to_owned())
         }
     };
     send(answer(result));

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use nightjar_core::http::{
     GUESTS_POLL_MS, GuestAction, HostClient, InviteCreate, InviteCreated, SessionGuests,
 };
+use nightjar_desktop_config::strings::trf;
 
 /// How often a device that doesn't manage the guests looks again: it may become the device playing.
 const IDLE_POLL: Duration = Duration::from_secs(10);
@@ -89,7 +90,7 @@ impl Guests {
             }
             GuestsAnswer::Invite(Err(error)) => {
                 self.invite = Invite::None;
-                return vec![format!("Could not make an invite: {error}")];
+                return vec![trf("Could not make an invite: {}", &[&error])];
             }
             _ => {}
         }
@@ -128,7 +129,7 @@ impl Guests {
                 Vec::new()
             }
             GuestsAnswer::Changed(Err(error)) => {
-                vec![format!("Could not change the guests: {error}")]
+                vec![trf("Could not change the guests: {}", &[&error])]
             }
             GuestsAnswer::MayInvite(_) | GuestsAnswer::Invite(_) => Vec::new(),
         }

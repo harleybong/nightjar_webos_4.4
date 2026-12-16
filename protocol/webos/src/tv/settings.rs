@@ -52,6 +52,46 @@ impl Previous {
     }
 }
 
+/// The TV's preferred languages, for the Language setting's System default: the locale
+/// webOS keeps in `/var/luna/preferences/localeInfo.json` (`{"locale":"pt-BR"}` and the
+/// like), else the process locale (`LANG`/`LC_ALL`). This fork is for a Brazilian TV, so
+/// where neither can be read the default is pt-BR rather than English; an explicit
+/// Language in Settings still wins over all of this.
+pub fn system_languages() -> Vec<String> {
+    if let Some(locale) = tv_locale() {
+        return vec![locale];
+    }
+    for var in ["LC_ALL", "LANG"] {
+        if let Ok(value) = std::env::var(var)
+            && let Some(code) = locale_code(&value)
+        {
+            return vec![code];
+        }
+    }
+    vec!["pt-BR".into()]
+}
+
+fn tv_locale() -> Option<String> {
+    let raw = std::fs::read_to_string("/var/luna/preferences/localeInfo.json").ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    for key in ["locale", "language", "country"] {
+        if let Some(code) = value.get(key).and_then(|v| v.as_str()).and_then(locale_code) {
+            return Some(code);
+        }
+    }
+    None
+}
+
+/// `pt_BR.UTF-8` and friends as the code `strings::from_code` reads (`pt-BR`); the C and
+/// POSIX locales name no language.
+fn locale_code(value: &str) -> Option<String> {
+    let code = value.split(['.', '@']).next()?.trim().replace('_', "-");
+    if code.is_empty() || code.eq_ignore_ascii_case("c") || code.eq_ignore_ascii_case("posix") {
+        return None;
+    }
+    Some(code)
+}
+
 /// Preserve the 1080p launch default while offering 4K as an explicit HEVC mode.
 pub fn fit_display(display: Display) -> Display {
     Display {
@@ -276,5 +316,15 @@ mod tests {
             VIDEO_FORMAT_H265_MAIN10
         );
         assert_eq!(options.video_mode(SCM_HEVC).format, VIDEO_FORMAT_H265);
+    }
+
+    #[test]
+    fn locale_codes_read_as_language_codes() {
+        assert_eq!(locale_code("pt_BR.UTF-8").as_deref(), Some("pt-BR"));
+        assert_eq!(locale_code("pt-BR").as_deref(), Some("pt-BR"));
+        assert_eq!(locale_code("en_US@euro").as_deref(), Some("en-US"));
+        assert_eq!(locale_code("C.UTF-8"), None);
+        assert_eq!(locale_code("POSIX"), None);
+        assert_eq!(locale_code(""), None);
     }
 }

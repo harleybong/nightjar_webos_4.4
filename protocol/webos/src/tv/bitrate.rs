@@ -8,6 +8,7 @@ use nightjar_core::control::ConnectionStatus;
 use nightjar_core::http::HostClient;
 use nightjar_core::http::foundation::{AbrRequest, HostAbr};
 use nightjar_core::session::SessionStats;
+use nightjar_desktop_config::strings::tr;
 use nightjar_policy::bitrate::{AdaptiveBitrateController, Codec};
 use nightjar_policy::stats::Stats;
 
@@ -122,9 +123,9 @@ impl Bitrate {
         let status = Arc::new(Mutex::new(Status {
             kbps: settings.ceiling,
             label: if settings.auto {
-                "Detectando bitrate automático"
+                tr("Detecting automatic bitrate")
             } else {
-                "Bitrate fixo"
+                tr("Fixed bitrate")
             },
         }));
         if !settings.auto {
@@ -163,7 +164,7 @@ impl Bitrate {
                 match client.configure_abr(&AbrRequest::balanced_up_to(ceiling)) {
                     Ok(configured) if configured.enabled => {
                         let mut policy = HostAbr::new(&configured, ceiling, first.stats.now_ms);
-                        publish(policy.current_kbps, "Automático pelo PC");
+                        publish(policy.current_kbps, tr("Automatic by the PC"));
                         for sample in following {
                             policy.add(sample.received, sample.lost, sample.decoded);
                             if let Some(feedback) = policy.due(sample.stats.now_ms, sample.rtt_ms) {
@@ -171,12 +172,12 @@ impl Bitrate {
                                 match reply {
                                     Ok(action) => {
                                         policy.answered(action.bitrate_applied.then_some(&action));
-                                        publish(policy.current_kbps, "Automático pelo PC");
+                                        publish(policy.current_kbps, tr("Automatic by the PC"));
                                     }
                                     Err(e) => {
                                         policy.answered(None);
                                         logf!("Relatório de bitrate: {e}");
-                                        publish(policy.current_kbps, "Automático: aguardando o PC");
+                                        publish(policy.current_kbps, tr("Automatic: waiting for the PC"));
                                     }
                                 }
                             }
@@ -187,13 +188,13 @@ impl Bitrate {
                     }
                     result => {
                         logf!("PC não ativou bitrate automático: {result:?}");
-                        publish(settings.ceiling, "Bitrate fixo: ajuste recusado pelo PC");
+                        publish(settings.ceiling, tr("Fixed bitrate: adjustment refused by the PC"));
                     }
                 }
             } else {
                 publish(
                     settings.ceiling,
-                    "Bitrate fixo: PC sem ajuste em tempo real",
+                    tr("Fixed bitrate: PC has no live adjustment"),
                 );
             }
         });
@@ -282,7 +283,7 @@ fn runtime_samples(
         Some(settings.codec),
     );
     let mut retry_after = 0;
-    publish(current, "Bitrate automático");
+    publish(current, tr("Automatic bitrate"));
     for sample in std::iter::once(first).chain(samples) {
         let now = sample.stats.now_ms;
         if now < retry_after {
@@ -298,13 +299,13 @@ fn runtime_samples(
                 Ok(applied) if applied > 0 => {
                     policy.applied(target, applied, now);
                     current = applied;
-                    publish(current, "Bitrate automático");
+                    publish(current, tr("Automatic bitrate"));
                 }
                 error => {
                     logf!("Ajuste de bitrate: {error:?}");
                     policy.suspend();
                     retry_after = now.saturating_add(5_000);
-                    publish(current, "Automático: aguardando o PC");
+                    publish(current, tr("Automatic: waiting for the PC"));
                 }
             }
         }

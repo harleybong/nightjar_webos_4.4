@@ -14,6 +14,7 @@ use nightjar_core::hosts::manager::{HostManager, HostSnapshot};
 use nightjar_core::hosts::pairing::{PairSecret, execute_pair_checked};
 use nightjar_core::http::HostClient;
 use nightjar_desktop_config::config::parse_address;
+use nightjar_desktop_config::strings::{tr, trf};
 use nightjar_policy::hosts::pairing::PairFailureKind;
 use nightjar_policy::hosts::{DEFAULT_HTTP_PORT, EndpointSlot};
 use nightjar_policy::http::{App, ServerInfo};
@@ -117,7 +118,7 @@ impl Hosts {
 
     /// A client for one request to `uuid`, pinned to its certificate once paired.
     pub fn client(&self, uuid: &str) -> Result<HostClient, String> {
-        let reach = self.reach(uuid).ok_or("This PC is no longer known.")?;
+        let reach = self.reach(uuid).ok_or_else(|| tr("This PC is no longer known.").to_owned())?;
         let (client, _) = self
             .manager
             .pool()
@@ -207,7 +208,7 @@ impl Hosts {
     pub fn add_manual(&self, address: String) {
         let Some(endpoint) = manual_endpoint(&address) else {
             send_event(&self.events, Event::Added { result: Err(
-                "Enter the PC's address and streaming port, for example 192.168.1.20:47989.".into()
+                tr("Enter the PC's address and streaming port, for example 192.168.1.20:47989.").into()
             ) });
             return;
         };
@@ -264,7 +265,7 @@ impl Hosts {
                             .take(&address, port, info.https_port, Some(&der))
                     && let Ok(secure) = client.server_info_https()
                     && secure.paired
-                    && secure.unique_id == uuid
+                    && nightjar_core::hosts::poll::unique_id_matches(&uuid, &secure.unique_id, port)
                     && manager
                         .set_server_certificate_pem(&uuid, Some(&pem))
                         .is_ok()
@@ -291,7 +292,7 @@ impl Hosts {
         let reach = self.reach(&uuid);
         std::thread::spawn(move || {
             let result = (|| -> Result<(), String> {
-                let reach = reach.ok_or("This PC is no longer known.")?;
+                let reach = reach.ok_or_else(|| tr("This PC is no longer known.").to_owned())?;
                 let (client, _) = manager
                     .pool()
                     .take(&reach.address, reach.http_port, reach.https_port, None)
@@ -322,7 +323,7 @@ impl Hosts {
                 let client = client?;
                 let info = client.server_info_https().map_err(|e| e.to_string())?;
                 if !info.paired {
-                    return Err("This TV is no longer paired with the PC. Pair it again.".into());
+                    return Err(tr("This TV is no longer paired with the PC. Pair it again.").into());
                 }
                 let mut apps = client
                     .app_list(&info.capabilities)
@@ -403,7 +404,7 @@ impl Hosts {
                 &events_on_error,
                 Event::Native {
                     uuid: uuid_on_error,
-                    result: Err("Could not start the native read.".to_owned()),
+                    result: Err(tr("Could not start the native read.").to_owned()),
                 },
             );
         }
@@ -582,8 +583,9 @@ fn add_in_background(
         );
         if notify {
             let result = added.map(|s| s.entry.shared.name).ok_or_else(|| {
-                format!(
-                    "No PC answered at {endpoint}. Check the streaming port in the host's settings."
+                trf(
+                    "No PC answered at {}. Check the streaming port in the host's settings.",
+                    &[&endpoint],
                 )
             });
             send_event(&events, Event::Added { result });
@@ -607,13 +609,29 @@ fn start_cover_worker(events: Sender<Event>) -> Sender<CoverJob> {
             while let Ok(job) = rx.recv() {
                 let dir = root.join(safe_name(&job.uuid));
                 let _ = std::fs::create_dir_all(&dir);
-                let file = dir.join(format!("{}-{}.png", job.app_id, safe_name(&job.version)));
+                // JPEG, not PNG: encoding PNG (deflate) on the TV's soft-float ARM
+                // queued seconds of CPU per new game, and the file is bigger too.
+                let file = dir.join(format!("{}-{}.jpg", job.app_id, safe_name(&job.version)));
+                // The pre-JPEG cache name, read once and migrated below.
+                let legacy = dir.join(format!("{}-{}.png", job.app_id, safe_name(&job.version)));
                 enum CoverOutcome {
                     Ready(image::RgbaImage),
                     Missing,
                     Transient,
                 }
                 let mut wrote_cache = false;
+                // A legacy PNG entry migrates in place: decode it once, write the
+                // JPEG, drop the PNG, so no cover is refetched from the PC.
+                if !file.exists() {
+                    if let Ok(cached) = std::fs::read(&legacy) {
+                        if cached.is_empty() {
+                            let _ = std::fs::write(&file, b"");
+                        } else if let Ok(img) = image::load_from_memory(&cached) {
+                            let _ = write_cover_cache(&file, &img.to_rgba8());
+                        }
+                        let _ = std::fs::remove_file(&legacy);
+                    }
+                }
                 let cover = match std::fs::read(&file) {
                     Ok(cached) if cached.is_empty() => CoverOutcome::Missing,
                     Ok(cached) => match image::load_from_memory(&cached) {
@@ -633,20 +651,12 @@ fn start_cover_worker(events: Sender<Event>) -> Sender<CoverJob> {
                         }
                         Ok(Ok(bytes)) => match thumbnail(&bytes) {
                             Some(thumb) => {
-                                let part = file.with_extension("part");
-                                match thumb.save_with_format(&part, image::ImageFormat::Png) {
+                                match write_cover_cache(&file, &thumb) {
                                     Ok(()) => {
-                                        if std::fs::rename(&part, &file).is_ok() {
-                                            remove_stale_cover_versions(&dir, job.app_id, &file);
-                                            wrote_cache = true;
-                                        } else {
-                                            let _ = std::fs::remove_file(&part);
-                                        }
+                                        remove_stale_cover_versions(&dir, job.app_id, &file);
+                                        wrote_cache = true;
                                     }
-                                    Err(e) => {
-                                        let _ = std::fs::remove_file(&part);
-                                        logf!("cover {} not cached: {e}", job.app_id);
-                                    }
+                                    Err(e) => logf!("cover {} not cached: {e}", job.app_id),
                                 }
                                 CoverOutcome::Ready(thumb)
                             }
@@ -705,7 +715,36 @@ fn start_cover_worker(events: Sender<Event>) -> Sender<CoverJob> {
     tx
 }
 
-/// Removes stale cached `{app_id}-*.png` files for `app_id` in `dir` other than `keep`.
+/// Writes a cover thumbnail to the disk cache as JPEG quality 85, through a `.part`
+/// file renamed into place so a crash never leaves a truncated entry. JPEG has no
+/// alpha; box art is opaque in practice, and a transparent pixel keeps its colour.
+fn write_cover_cache(file: &Path, thumb: &image::RgbaImage) -> std::io::Result<()> {
+    use image::ImageEncoder;
+    let part = file.with_extension("part");
+    let write = (|| {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
+        let rgb = image::DynamicImage::ImageRgba8(thumb.clone()).to_rgb8();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+            .write_image(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(std::io::Error::other)?;
+        std::io::Write::flush(&mut out)
+    })();
+    match write.and_then(|()| std::fs::rename(&part, file)) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            Err(e)
+        }
+    }
+}
+
+/// Removes stale cached `{app_id}-*.jpg` (and legacy `.png`) files for `app_id` in
+/// `dir` other than `keep`.
 fn remove_stale_cover_versions(dir: &Path, app_id: i32, keep: &Path) {
     let prefix = format!("{app_id}-");
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -719,7 +758,7 @@ fn remove_stale_cover_versions(dir: &Path, app_id: i32, keep: &Path) {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.starts_with(&prefix) && name.ends_with(".png") {
+        if name.starts_with(&prefix) && (name.ends_with(".jpg") || name.ends_with(".png")) {
             let _ = std::fs::remove_file(&path);
         }
     }
@@ -812,22 +851,22 @@ fn pair_failure_text(kind: PairFailureKind) -> String {
         PairFailureKind::PinWrong
         | PairFailureKind::OneTimePinWrong
         | PairFailureKind::LinkPinWrong => {
-            "The PIN did not match. Start pairing again and type the PIN shown on the TV.".into()
+            tr("The PIN did not match. Start pairing again and type the PIN shown on the TV.").into()
         }
         PairFailureKind::AlreadyInProgress => {
-            "The PC is pairing with another device. Try again in a moment.".into()
+            tr("The PC is pairing with another device. Try again in a moment.").into()
         }
         PairFailureKind::InGame => {
-            "The PC is streaming a game. Quit it on the PC, then pair.".into()
+            tr("The PC is streaming a game. Quit it on the PC, then pair.").into()
         }
-        PairFailureKind::Network => "The PC could not be reached while pairing.".into(),
-        PairFailureKind::ServerUnverified => "The PC's answer could not be verified.".into(),
+        PairFailureKind::Network => tr("The PC could not be reached while pairing.").into(),
+        PairFailureKind::ServerUnverified => tr("The PC's answer could not be verified.").into(),
         PairFailureKind::Declined | PairFailureKind::Refused => {
-            "The PC refused to pair. Allow new devices in the host's settings, then try again."
+            tr("The PC refused to pair. Allow new devices in the host's settings, then try again.")
                 .into()
         }
         PairFailureKind::LinkCertMismatch | PairFailureKind::Failed => {
-            "Pairing failed. Try again; if it keeps failing, restart the host on the PC.".into()
+            tr("Pairing failed. Try again; if it keeps failing, restart the host on the PC.").into()
         }
     }
 }
@@ -998,8 +1037,8 @@ mod tests {
 
         let old_v1 = dir.join("42-v1.png");
         let old_v2 = dir.join("42-v2.png");
-        let current = dir.join("42-v3.png");
-        let other_app = dir.join("420-v1.png");
+        let current = dir.join("42-v3.jpg");
+        let other_app = dir.join("420-v1.jpg");
         for p in [&old_v1, &old_v2, &current, &other_app] {
             std::fs::write(p, b"png").expect("write cover");
         }
