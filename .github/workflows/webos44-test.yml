@@ -44,16 +44,18 @@ jobs:
           echo "version=$VERSION"
           bash protocol/build-webos.sh
           binary="protocol/target/armv7-unknown-linux-gnueabi/release/nightjar"
-          if readelf -V "$binary" | grep -Eo 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -1 | grep -qv 'GLIBC_2\.24'; then
-            echo "::error::$binary references a glibc newer than 2.24 and would not load on webOS 4.4"
-            readelf -V "$binary" | grep -Eo 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu
+          newest=$(readelf -V "$binary" | grep -Eo 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -1)
+          echo "newest glibc referenced: $newest"
+          minor=${newest##*.}
+          if [ "$minor" -gt 24 ]; then
+            echo "::error::$binary references $newest, newer than glibc 2.24, and would not load on webOS 4.4"
             exit 1
           fi
-          ipk="protocol/target/webos/com.butterpollo.nightjar_${VERSION}_arm.ipk"
-          test -s "$ipk" || { echo "::error::$ipk was not built"; exit 1; }
+          ipk=$(find . -name "com.butterpollo.nightjar_${VERSION}_arm.ipk" -not -path './protocol/target/webos44/*' | head -1)
+          test -n "$ipk" && test -s "$ipk" || { echo "::error::IPK for $VERSION was not built"; find . -name '*.ipk'; exit 1; }
           mkdir -p protocol/target/webos44
           variant="protocol/target/webos44/com.butterpollo.nightjar_${VERSION}_arm-webos44.ipk"
-          mv "$ipk" "$variant"
+          cp "$ipk" "$variant"
           ls -lh "$variant"
           members=$(ar t "$variant")
           for entry in debian-binary control.tar.gz data.tar.gz; do
