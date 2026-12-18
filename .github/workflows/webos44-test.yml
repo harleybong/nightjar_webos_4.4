@@ -73,3 +73,4 @@ jobs:
           ipk=$(ls protocol/target/webos44/com.butterpollo.nightjar_*_arm-webos44.ipk)
           gh release create webos44-test --prerelease --title "webOS 4.4 variant test build" --notes "Test build of the glibc 2.24 variant from RamazanKara/nightjar PR 394, for a real LG webOS 4.4 TV test. Not a release of the fork." 2>/dev/null || true
           gh release upload webos44-test "$ipk" --clobber
+# rebuild with bundled libopus
