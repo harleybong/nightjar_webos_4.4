@@ -4,7 +4,7 @@ name: webOS 4.4 variant test build
 # run in the fork so the artifact exists for a real TV test.
 on:
   push:
-    branches: [webos44-test, webos44-dualhost]
+    branches: [webos44-test, webos44-dualhost, webos44-ndl-legacy]
     paths: ['.github/workflows/webos44-test.yml']
   workflow_dispatch:
 
